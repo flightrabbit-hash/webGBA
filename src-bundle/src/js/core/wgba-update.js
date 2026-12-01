@@ -1,6 +1,6 @@
 import { deflate, inflate } from "../vendor/pako.js";
 import { bpsApply, concat, romPayloadFrom, sha1Bytes, sha1Hex } from "./wgbp.js";
-import { CATEGORY_RE, compareVersions, FEED_LOOPBACK_RE, feedUrlOk, GAME_GROUPS, ID_RE, keyOk, KIND, readTocFrom, unpackRom, VERSION_RE } from "./wgba-format.js";
+import { CATEGORY_RE, compareVersions, FEED_LOOPBACK_RE, feedUrlOk, GAME_GROUPS, ID_RE, keyOk, KIND, packedCodeEntry, readTocFrom, repackForm, unpackCode, unpackRom, VERSION_RE } from "./wgba-format.js";
 
 export { feedUrlOk, keyOk };
 
@@ -11,6 +11,7 @@ export const DELTA_VERSION = 1;
 export const DELTA_HEAD = 72;
 export const DELTA_EXPANDED = 1;
 export const DELTA_REBUILT = 2;
+export const DELTA_CODE = 4;
 export const FEED_MAX = 256 * 1024;
 export const INDEX_MAX = 1024 * 1024;
 export const FILE_MAX = 512 * 1024 * 1024;
@@ -633,11 +634,32 @@ export async function romPlace(bytes) {
   return { start: entry.start, end: entry.end, payload: bytes.subarray(entry.start, entry.end) };
 }
 
-export async function expandedSource(source) {
-  const place = await romPlace(source);
-  if (!place || place.payload[7] !== 1) return { bytes: source, expanded: false };
-  const { rom } = await unpackRom(place.payload);
-  return { bytes: concat([source, rom]), expanded: true };
+export async function expandedSource(source, { rom = true, code = false } = {}) {
+  const parts = [source];
+  const splits = [];
+  let total = source.length;
+  const add = (bytes) => {
+    splits.push(total);
+    parts.push(bytes);
+    total += bytes.length;
+  };
+  let codeAdded = false;
+  if (code) {
+    const entry = await packedCodeEntry(source);
+    if (entry) {
+      add(await unpackCode(source.subarray(entry.start, entry.end), entry));
+      codeAdded = true;
+    }
+  }
+  let expanded = false;
+  if (rom) {
+    const place = await romPlace(source);
+    if (place && place.payload[7] === 1) {
+      add((await unpackRom(place.payload)).rom);
+      expanded = true;
+    }
+  }
+  return { bytes: parts.length > 1 ? concat(parts) : source, expanded, code: codeAdded, splits };
 }
 
 export function readDeltaHead(delta) {
@@ -662,7 +684,7 @@ export function readDeltaHead(delta) {
     meta: {},
   };
   if (headLen + head.bodyLen !== delta.length) throw bad("size");
-  if (head.flags & ~(DELTA_EXPANDED | DELTA_REBUILT)) throw new UpdateError("deltaVersion", { flags: head.flags });
+  if (head.flags & ~(DELTA_EXPANDED | DELTA_REBUILT | DELTA_CODE)) throw new UpdateError("deltaVersion", { flags: head.flags });
   try {
     head.meta = metaLen ? JSON.parse(fromUtf8.decode(delta.subarray(DELTA_HEAD, headLen))) : {};
   } catch {
@@ -697,7 +719,12 @@ export async function applyDelta(source, delta, { onProgress = () => {} } = {}) 
   const head = readDeltaHead(delta);
   onProgress("check", 0);
   if (source.length !== head.sourceSize || (await sha1Hex(source)) !== head.sourceSha1) throw new UpdateError("deltaSource");
-  const base = head.flags & DELTA_EXPANDED ? await expandedSource(source) : { bytes: source, expanded: false };
+  let base;
+  try {
+    base = await expandedSource(source, { rom: Boolean(head.flags & DELTA_EXPANDED), code: Boolean(head.flags & DELTA_CODE) });
+  } catch {
+    throw new UpdateError("deltaSource");
+  }
   if (Boolean(head.flags & DELTA_EXPANDED) !== base.expanded) throw new UpdateError("deltaSource");
   onProgress("check", 1);
   let bps;
@@ -720,6 +747,15 @@ export async function applyDelta(source, delta, { onProgress = () => {} } = {}) 
     const payload = romPayloadFrom(rom, await sha1Bytes(rom), { store: head.romMethod === 0, level: head.romLevel || 9 });
     out = concat([out.subarray(0, head.prefixLen), payload]);
   }
+  if (head.flags & DELTA_CODE) {
+    onProgress("pack", 0);
+    try {
+      out = await repackForm(out, { onProgress: (fraction) => onProgress("pack", fraction) });
+    } catch {
+      throw new UpdateError("deltaResult");
+    }
+    onProgress("pack", 1);
+  }
   onProgress("verify", 0.5);
   if (out.length !== head.targetSize || (await sha1Hex(out)) !== head.targetSha1) throw new UpdateError("deltaResult");
   onProgress("verify", 1);
@@ -727,7 +763,7 @@ export async function applyDelta(source, delta, { onProgress = () => {} } = {}) 
 }
 
 export const GAUGE = Object.freeze({ download: 0.8, built: 0.99 });
-export const DELTA_SPANS = Object.freeze({ check: [0, 0.25], patch: [0.25, 0.6], verify: [0.6, 0.85] });
+export const DELTA_SPANS = Object.freeze({ check: [0, 0.25], patch: [0.25, 0.6], pack: [0.6, 0.8], verify: [0.8, 0.9] });
 export const BUILD_SPANS = Object.freeze({ check: [0, 0.1], patch: [0.1, 0.4], verify: [0.4, 0.55], pack: [0.55, 1] });
 
 export function spanOf(spans, stage, fraction) {

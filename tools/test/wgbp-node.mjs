@@ -145,8 +145,11 @@ try {
 
 expectRead("머리가 다른 파일", Uint8Array.from([0x50, 0x4b, 3, 4, ...new Uint8Array(64)]), "notPatch");
 const v2 = file.slice();
-v2[6] = 2;
+v2[6] = 9;
 expectRead("모르는 형식 판", v2, "patchVersion");
+const swapped = file.slice();
+swapped[6] = swapped[6] === 1 ? 2 : 1;
+expectRead("머리 형식과 manifest.format 이 다름(1 ↔ 2)", swapped, "patchVersion");
 const badList = file.slice();
 badList[16 + 5] ^= 0x01;
 expectRead("목록 한 바이트 깨짐", badList, "patchCorrupt", "manifest");

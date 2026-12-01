@@ -53,11 +53,13 @@ class Out {
 }
 
 /**
- * 원본 → 결과 BPS(Uint8Array). meta 는 패치 안에 남는 글(utf8). split: 원본을 [0, split)·[split, 끝) 두 구역으로 나눠 해시 사슬을
- * 따로 둔다 — 뒤에 붙인 풀린 롬의 자리가 사슬을 채워 앞쪽(옛 파일)의 일치를 놓치지 않게.
+ * 원본 → 결과 BPS(Uint8Array). meta 는 패치 안에 남는 글(utf8). split: 원본을 나눌 자리(수 하나 또는 배열 — [0, a)·[a, b)·…)마다
+ * 해시 사슬을 따로 둔다 — 뒤에 붙인 풀린 code·롬의 자리가 사슬을 채워 앞쪽(옛 파일)의 일치를 놓치지 않게.
  */
 export function makeBps(source, target, meta = "", { split = 0 } = {}) {
-  const regions = split > 0 && split < source.length ? [[0, split], [split, source.length]] : [[0, source.length]];
+  const cuts = (Array.isArray(split) ? split : [split]).filter((at) => at > 0 && at < source.length).sort((a, b) => a - b);
+  const edges = [0, ...cuts, source.length];
+  const regions = edges.slice(1).map((end, i) => [edges[i], end]).filter(([from, to]) => to > from);
   const sHeads = regions.map(() => new Int32Array(HSIZE).fill(-1));
   const sPrev = new Int32Array(source.length).fill(-1);
   regions.forEach(([from, to], r) => {

@@ -330,9 +330,9 @@ It must be **the first section of the file** (offset 8). The content is little e
 | --- | --- | --- |
 | 0 | 4 | `WGTC` |
 | 4 | 1 | TOC major version `1` (an unknown value means "do not open") |
-| 5 | 1 | TOC minor version `0` (a higher value still opens) |
+| 5 | 1 | TOC minor version `0` (`1` when code is compressed; a higher value still opens) |
 | 6 | 2 | Header size `16` (readers skip this many bytes) |
-| 8 | 2 | Entry size `80` (readers step by this many bytes) |
+| 8 | 2 | Entry size `80` (`112` when code is compressed; readers step by this many bytes) |
 | 10 | 2 | Number of entries (256 or fewer) |
 | 12 | 4 | Total file length (detects truncated or appended files) |
 | 16 | 80×n | Entries (in file order) |
@@ -346,12 +346,14 @@ One entry (80 bytes):
 | 36 | 4 | **End** offset — one past the last content byte (end − start = stored length) |
 | 40 | 4 | Unpacked size (equals the stored length for method 0) |
 | 44 | 1 | Method: `0` stored, `1` zlib (RFC 1950) |
-| 45 | 1 | Kind: `0` code · `1` manifest · `2` cart (cartridge art) · `3` js · `4` rom · `5` data |
+| 45 | 1 | Kind: `0` code · `1` manifest · `2` cart (cartridge art) · `3` js · `4` rom · `5` data · `6` packedCode (compressed code, spec 1.1) |
 | 46 | 2 | Flags: bit 0 = required (a host that does not know this kind must not open the file). Other bits 0. The pack tool sets 1 on manifest, code, js and rom, 0 on cart and data |
 | 48 | 32 | SHA-256 of the stored bytes (start to end) |
+| 80 | 32 | (Only when the entry size is 112) SHA-256 of the unpacked content — equals offset 48 for method 0 |
 
 - Names and sections: chunk `manifest` is the content of section `webgba.manifest`, `data.levels` is `webgba.data.levels`: **section name = `webgba.` + chunk name**. The start offset is the first byte of that section's content (after the name).
 - Only chunk `code` is not a section but **the run of original wasm sections** (from the id byte of the first original section to the end of the last one). No `webgba.*` section may sit inside this range.
+- **Compressed code (spec 1.1)**: with `wgba.mjs pack --code-compress zlib`, chunk `code` is stored as kind `6` (packedCode, required flag), method `1` (zlib, pako level 6) inside section `webgba.code`. The TOC minor version is then `1` and the entry size `112` (bytes 80–112 = SHA-256 of the unpacked content); the build id uses the unpacked code SHA-256, so it equals the uncompressed file's. The file holds custom sections only. webGBA 0.12.1 and older do not know this kind and show "a newer webGBA is needed". The default (`store`) gives the same bytes as before.
 - One each: `manifest` and `code` (exactly one), `cart.label`, `cart.front`, `cart.spine`, `js`, `rom` (at most one). Up to 64 `data.*` chunks, with at most 27 characters after `data.`.
 - Order: TOC → `manifest`·`cart.*`·`js` → `code` → `data.*` → `rom`.
 - `webgba.*` sections not listed in the TOC are ignored (validation warning).
@@ -1424,7 +1426,7 @@ What `wgba.mjs check` looks at (check the same things when you pack by hand). An
 | Number | Raised when | Readers |
 | --- | --- | --- |
 | TOC major (now 1) | Only when the TOC layout changes so that older hosts would misread it | Unknown → not opened, "a newer webGBA is required" |
-| TOC minor (now 0) | When new chunk kinds or flags appear | Opens even if higher. Unknown kinds are ignored unless flagged required |
+| TOC minor (now 0, 1 for compressed code) | When new chunk kinds or flags appear | Opens even if higher. Unknown kinds are ignored unless flagged required |
 | Manifest `wgba` (now 1) | Only when the meaning of an existing field changes or a field is removed (new fields do not raise it) | Not opened if higher |
 | `needs` | Lists "this feature is required" instead of a number | Not opened if a word is unknown |
 | Frame API `webgba.version` (now 1) | Only when the meaning of an existing function changes | The game checks it |
@@ -1512,7 +1514,7 @@ Little endian:
 | 0 | 4 | `WGBD` |
 | 4 | 2 | Header length (72 + meta length) |
 | 6 | 1 | Format number 1 |
-| 7 | 1 | Flags: bit 0 = expanded source, bit 1 = rebuild the ROM |
+| 7 | 1 | Flags: bit 0 = expanded source, bit 1 = rebuild the ROM, bit 2 = compare unpacked code (spec 1.1) |
 | 8 · 12 | 4 · 4 | Old file size · new file size |
 | 16 · 36 | 20 · 20 | Old file SHA-1 · new file SHA-1 |
 | 56 · 60 | 4 · 4 | Body length · unpacked body length |
@@ -1524,6 +1526,7 @@ Little endian:
 
 - Source (BPS source) = the old file. With bit 0: old file ‖ the unpacked ROM of the old ROM chunk.
 - Without bit 1 the BPS result is the new file. With bit 1 the BPS result is the start of the new file (up to where the ROM chunk content begins, length at offset 64) ‖ the new ROM; the new ROM is packed again as WGRM 1 (2.2, compression at offset 69, level at offset 68, pako) and appended. The ROM chunk is stored with zlib, so even a small ROM change alters most compressed bytes — unpacked ROMs are compared instead.
+- Bit 2 (spec 1.1 compressed code): source = old file ‖ (if the old code is compressed) the unpacked old code ‖ (with bit 0) the unpacked old ROM. In the BPS result the code place (start and unpacked size from the new file's TOC) holds the unpacked new code; after the ROM is rebuilt, that place is compressed again with pako level 6 (its length must match the stored length in the TOC). The bit-1 prefix length counts the unpacked code.
 - After applying, the size and SHA-1 must match the header (the BPS CRC32s are checked too).
 
 #### 12.4 Host behavior

@@ -319,9 +319,9 @@ custom section에 manifest·롬팩 그림·JS·데이터를 저장하며, 맨 �
 | --- | --- | --- |
 | 0 | 4 | `WGTC` |
 | 4 | 1 | TOC 형식 major 번호 `1`(모르는 값이면 열지 않음) |
-| 5 | 1 | TOC 형식 minor 번호 `0`(값이 높아도 열기) |
+| 5 | 1 | TOC 형식 minor 번호 `0`(code 압축 파일은 `1`, 값이 높아도 열기) |
 | 6 | 2 | 헤더 길이 `16`(조회 측은 이 값만큼 건너뜀) |
-| 8 | 2 | 항목 길이 `80`(조회 측은 이 값 간격으로 조회) |
+| 8 | 2 | 항목 길이 `80`(code 압축 파일은 `112`, 조회 측은 이 값 간격으로 조회) |
 | 10 | 2 | 항목 수(256 이하) |
 | 12 | 4 | 파일 전체 길이(잘린 파일·뒤에 데이터가 추가된 파일 감지) |
 | 16 | 80×n | 항목(파일 안 순서대로) |
@@ -335,12 +335,14 @@ custom section에 manifest·롬팩 그림·JS·데이터를 저장하며, 맨 �
 | 36 | 4 | **끝** 오프셋 — 내용 마지막 바이트의 다음(끝 − 시작 = 저장 길이) |
 | 40 | 4 | 압축 해제 크기(방식 0이면 저장 길이와 같음) |
 | 44 | 1 | 방식: `0` 무압축, `1` zlib(RFC 1950) |
-| 45 | 1 | 종류: `0` code · `1` manifest · `2` cart(롬팩 그림) · `3` js · `4` rom · `5` data |
+| 45 | 1 | 종류: `0` code · `1` manifest · `2` cart(롬팩 그림) · `3` js · `4` rom · `5` data · `6` packedCode(압축한 code, 규격 1.1) |
 | 46 | 2 | flag: 비트 0 = 필수(이 종류를 모르는 호스트는 열지 않음). 나머지 0. 패키징 도구는 manifest·code·js·rom에 1, cart·data에 0 |
 | 48 | 32 | 저장된 바이트(시작~끝)의 SHA-256 |
+| 80 | 32 | (항목 길이 112일 때만) 압축 해제한 내용의 SHA-256 — 방식 0이면 48의 값과 같음 |
 
 - 이름과 section: chunk `manifest`는 section `webgba.manifest`의 내용, `data.levels`는 `webgba.data.levels`처럼 **section 이름 = `webgba.` + chunk 이름**입니다. 시작 오프셋 = 해당 section 내용(이름 뒤)의 첫 바이트입니다.
 - chunk `code`만 section이 아니라 **원래 wasm section이 이어진 구간**입니다(첫 원래 section의 id 바이트부터 마지막 원래 section 끝까지). 이 구간 안에 `webgba.*` section이 있으면 안 됩니다.
+- **code 압축(규격 1.1)**: `wgba.mjs pack --code-compress zlib`이면 chunk `code`를 종류 `6`(packedCode, 필수 flag)·방식 `1`(zlib, pako level 6)로 section `webgba.code` 안에 넣습니다. 이때 TOC minor 번호 `1`·항목 길이 `112`(80~112 = 압축 해제한 내용의 SHA-256)이고, 빌드 식별값은 code를 압축 해제한 내용의 SHA-256으로 계산해 압축하지 않은 파일과 같습니다. 파일에는 custom section만 남습니다. webGBA 0.12.1 이하는 이 종류를 몰라 "새 webGBA 필요"로 안내합니다. 기본값(`store`)은 지금과 같은 바이트입니다.
 - 개수: `manifest`·`code`는 반드시 한 개, `cart.label`·`cart.front`·`cart.spine`·`js`·`rom`은 최대 한 개. `data.*`는 64개까지, 이름은 `data.` 뒤 27자까지.
 - 순서: TOC → `manifest`·`cart.*`·`js` → `code` → `data.*` → `rom`.
 - TOC에 없는 `webgba.*` section은 무시합니다(검사 경고).
@@ -1421,7 +1423,7 @@ node tools/wgba.mjs pack -o game.wgba --wasm game.wasm --js game.js --manifest m
 | 번호 | 변경 시점 | 조회 측 |
 | --- | --- | --- |
 | TOC major 번호(현재 1) | TOC 구조가 변경되어 이전 호스트가 잘못 조회할 때만 | 모르면 열지 않고 "새 webGBA가 필요합니다" |
-| TOC minor 번호(현재 0) | 새 chunk 종류·flag가 추가될 때 | 높아도 열기. 모르는 종류는 필수 flag가 없으면 무시 |
+| TOC minor 번호(현재 0, code 압축 파일은 1) | 새 chunk 종류·flag가 추가될 때 | 높아도 열기. 모르는 종류는 필수 flag가 없으면 무시 |
 | manifest `wgba`(현재 1) | 기존 필드의 의미가 변경되거나 삭제될 때만(새 필드는 올리지 않음) | 더 높으면 열지 않음 |
 | `needs` | 번호 대신 "이 기능이 반드시 필요함"을 기재 | 모르는 값이면 열지 않음 |
 | 틀 API `webgba.version`(현재 1) | 기존 함수의 의미가 변경될 때만 | 게임이 확인해 대응 |
@@ -1509,7 +1511,7 @@ little endian:
 | 0 | 4 | `WGBD` |
 | 4 | 2 | 머리 길이(72 + meta 길이) |
 | 6 | 1 | 형식 번호 1 |
-| 7 | 1 | flag: 비트 0 = 확장 바탕, 비트 1 = 롬 다시 묶기 |
+| 7 | 1 | flag: 비트 0 = 확장 바탕, 비트 1 = 롬 다시 묶기, 비트 2 = code 압축 해제 비교(규격 1.1) |
 | 8 · 12 | 4 · 4 | 옛 파일 크기 · 새 파일 크기 |
 | 16 · 36 | 20 · 20 | 옛 파일 SHA-1 · 새 파일 SHA-1 |
 | 56 · 60 | 4 · 4 | 몸통 길이 · 몸통 압축 해제 길이 |
@@ -1521,6 +1523,7 @@ little endian:
 
 - 바탕(BPS source) = 옛 파일. 비트 0이면 옛 파일 ‖ 옛 롬 chunk를 푼 롬.
 - 비트 1이 없으면 BPS 결과 = 새 파일. 비트 1이면 BPS 결과 = 새 파일의 앞부분(롬 chunk 내용 시작 전까지, 길이 = 64번) ‖ 새 롬이고, 새 롬을 WGRM 1(2.2절, 압축 = 69번, level = 68번, pako)로 다시 묶어 붙입니다. 롬 chunk는 zlib로 저장되어 롬이 조금만 바뀌어도 압축 바이트 대부분이 바뀌므로, 푼 롬끼리 비교합니다.
+- 비트 2(규격 1.1 code 압축): 바탕 = 옛 파일 ‖ (옛 code가 압축되어 있으면) 압축 해제한 옛 code ‖ (비트 0이면) 푼 옛 롬. BPS 결과의 code 자리(새 파일 TOC의 시작 · 압축 해제 크기)는 압축 해제한 새 code이고, 롬을 다시 묶은 뒤 그 자리를 pako level 6으로 다시 압축합니다(길이가 TOC의 저장 길이와 같아야 함). 비트 1의 앞부분 길이는 code를 압축 해제한 결과 기준입니다.
 - 적용 후 크기·SHA-1이 머리와 같아야 합니다(BPS 자체 CRC32도 확인).
 
 #### 12.4 호스트 동작

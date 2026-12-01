@@ -528,6 +528,66 @@ ok(wasmSections(a)[0].name === "webgba.toc", "첫 구획 = webgba.toc");
   ok(r.status === 0 && same(fs.readFileSync(fromApk), fs.readFileSync(wapk)), "wapk: --app 에 .apk(zip)를 줘도 폴더와 같은 바이트", r.stderr.trim());
 }
 
+// 규격 1.1 — code 묶음(종류 6 · 구획 webgba.code · 목차 작은 번호 1 · 항목 112)
+{
+  const F = await import("../../src-bundle/src/js/core/wgba-format.js");
+  const { makeDelta } = await import("../lib/wgbd-make.mjs");
+  const { applyDelta, readDeltaHead, DELTA_CODE } = await import("../../src-bundle/src/js/core/wgba-update.js");
+  const A1 = await packWgba({ wasm: webapiWasm(), manifest: manifestA, images, rom: fakeRom, codeMethod: F.METHOD.zlib });
+  const a1 = A1.bytes;
+  const toc1 = await readTocFrom(a1);
+  const c1 = toc1.entries.find((e) => e.name === "code");
+  const res1 = await checkWgba(a1);
+  ok(res1.errors.length === 0 && res1.warnings.length === 0, "1.1: 검사 오류·경고 0", [...res1.errors, ...res1.warnings].join(" / "));
+  ok(toc1.minor === 1 && toc1.entryLen === F.TOC_ENTRY_CONTENT && c1.kind === F.KIND.packedCode && c1.method === F.METHOD.zlib && c1.flags & FLAG_REQUIRED && c1.size === F.codeRegion(webapiWasm()).length, "1.1: 목차 1.1 · 항목 112 · code = 종류 6 · zlib · 필수 · 푼 크기", JSON.stringify({ minor: toc1.minor, len: toc1.entryLen, kind: c1.kind }));
+  ok(WebAssembly.validate(a1) && wasmSections(a1).every((x) => x.id === 0) && wasmSections(a1).some((x) => x.name === "webgba.code"), "1.1: 파일 = 사용자 정의 구획만(webgba.code 포함) · validate 통과");
+  ok(res1.buildId === resA.buildId, "1.1: 빌드 id = 같은 게임 1.0 과 같음(푼 code SHA-256)");
+  ok(same((await packWgba({ wasm: webapiWasm(), manifest: manifestA, images, rom: fakeRom, codeMethod: F.METHOD.zlib })).bytes, a1), "1.1: 같은 입력이면 같은 바이트");
+  ok(same((await packWgba({ wasm: a1, manifest: manifestA, images, rom: fakeRom })).bytes, a), "1.1 .wgba 를 입력으로 1.0 으로 다시 묶으면 처음 1.0 과 바이트까지 같음");
+  const r1 = await readWgba(a1);
+  ok(r1.build === ra.build && same(r1.code, ra.code) && r1.code.byteOffset === 8 && same(codeWasm(r1.code), webapiWasm()) && codeWasm(r1.code).buffer === r1.code.buffer, "1.1: 앱 읽기 code = 1.0 과 같음 · 머리 붙이기 복사 없음");
+  ok(inspectModule(await compileCode(r1.code)).usable, "1.1: 앱 읽기 → 컴파일 · 내장 호스트로 쓸 수 있음");
+  const viaPako = await F.unpackCode(a1.subarray(c1.start, c1.end), c1, { native: false });
+  ok(same(viaPako, ra.code), "1.1: 풀기 pako 길(DecompressionStream 없음)도 같은 code");
+  const flipAt = (at, value = null) => {
+    const x = Uint8Array.from(a1);
+    x[at] = value === null ? x[at] ^ 0xff : value;
+    return x;
+  };
+  ok((await errCode(flipAt(c1.start + 5))) === "hash", "1.1: 묶인 code 1바이트 바뀜 → hash(손상 안내)");
+  const entryAt1 = wasmSections(a1)[0].payload + TOC_HEAD + toc1.entryLen * toc1.entries.indexOf(c1);
+  const badContent = flipAt(entryAt1 + 80);
+  ok((await errCode(badContent)) === "hash" && (await checkWgba(badContent)).errors.some((e) => e.includes("푼 내용")), "1.1: 목차의 푼 내용 SHA-256 이 틀리면 앱 hash · 검사 오류");
+  ok((await errCode(flipAt(entryAt1 + 45, 9))) === "newer", "모르는 필수 종류 → newer(옛 앱이 1.1 종류 6 을 만날 때와 같은 길)");
+  ok((await errCode(flipAt(entryAt1 + 44, 2))) === "newer", "1.1: 모르는 방식(예: 뒤에 넣을 zstd) → newer");
+  const form = await F.unpackedForm(a1);
+  ok(form && form.size === c1.size && same(form.code, ra.code) && same(await F.repackForm(form.bytes), a1) && (await F.unpackedForm(a)) === null && same(await F.repackForm(a), a), "1.1: code 를 푼 꼴 → 다시 묶으면 같은 바이트 · 1.0 은 그대로");
+  const B1 = await packWgba({ wasm: scriptWasm(), manifest: manifestB, js, data: [{ name: "levels", bytes: new Uint8Array(4096).fill(7) }], codeMethod: F.METHOD.zlib });
+  const resB1 = await checkWgba(B1.bytes);
+  ok(resB1.errors.length === 0 && resB1.buildId === resB.buildId && same((await readWgba(B1.bytes)).js, js), "1.1 ②: 검사 통과 · 빌드 id 같음 · js 그대로", resB1.errors.join(" / "));
+  const A2 = await packWgba({ wasm: webapiWasm(), manifest: { ...manifestA, version: "1.3.0" }, images, rom: fakeRom, codeMethod: F.METHOD.zlib });
+  for (const [label, from, to] of [["1.0 → 1.1", a, a1], ["1.1 → 1.1", a1, A2.bytes], ["1.1 → 1.0", a1, a]]) {
+    const made = await makeDelta(from, to, { expand: true });
+    const head = readDeltaHead(made.bytes);
+    ok(Boolean(head.flags & DELTA_CODE) && same(await applyDelta(from, made.bytes), to), `차분 ${label}: 깃발 DELTA_CODE · 적용 결과 = 새 파일`, `${made.bytes.length}바이트`);
+  }
+  const plain = await makeDelta(a, (await packWgba({ wasm: webapiWasm(), manifest: { ...manifestA, version: "1.3.0" }, images, rom: fakeRom })).bytes, { expand: true });
+  ok(!(readDeltaHead(plain.bytes).flags & DELTA_CODE), "차분 1.0 → 1.0: 깃발 DELTA_CODE 없음(지금과 같음)");
+  const wgbaCli = path.join(tools, "wgba.mjs");
+  const in11 = path.join(work, "code11.wasm");
+  const man11 = path.join(work, "code11.json");
+  fs.writeFileSync(in11, webapiWasm());
+  fs.writeFileSync(man11, JSON.stringify(manifestA));
+  const out11 = path.join(work, "code11.wgba");
+  const p11 = node([wgbaCli, "pack", "-o", out11, "--wasm", in11, "--manifest", man11, "--code-compress", "zlib"]);
+  const ext11 = path.join(work, "code11-out.wasm");
+  const e11 = node([wgbaCli, "extract", out11, "code", ext11]);
+  const c11 = node([wgbaCli, "check", out11]);
+  ok(p11.status === 0 && e11.status === 0 && c11.status === 0 && same(fs.readFileSync(ext11), webapiWasm()), "명령줄: pack --code-compress zlib · check 통과 · extract code = 입력 wasm", `${p11.stderr}${e11.stderr}${c11.stdout.trim().split("\n").at(-1)}`);
+  const bad11 = node([wgbaCli, "pack", "-o", path.join(work, "x.wgba"), "--wasm", in11, "--manifest", man11, "--code-compress", "zstd"]);
+  ok(bad11.status !== 0 && /store 또는 zlib/.test(bad11.stderr), "명령줄: --code-compress 모르는 값은 거부");
+}
+
 if (!process.argv[2]) fs.rmSync(work, { recursive: true, force: true });
 console.log(failed ? `실패 ${failed}` : "모두 통과");
 process.exitCode = failed ? 1 : 0;

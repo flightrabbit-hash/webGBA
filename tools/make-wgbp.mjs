@@ -14,6 +14,8 @@
 // 형식(little endian): 0 "WGBP" · 4 머리 길이 u16(16) · 6 형식 판 u8(1) · 7 0 · 8 manifest 길이 u32 · 12 manifest CRC32 ·
 // 16 manifest(JSON, utf8) · 이어서 덩어리. manifest 의 { off, len } 은 덩어리 시작 기준, sha1 은 저장된 바이트의 SHA-1,
 // method "zlib"(RFC 1950, pako 9) 이면 size 는 푼 크기. 자세한 것은 documents/markdown/설계.md 8절.
+// 입력 .wgba 의 code 가 묶여 있으면(규격 1.1) 형식 버전 2: wasm 덩어리 = code 를 푼 꼴, manifest.code { at, size, packed, method, level }
+// — 앱은 채운 뒤 그 자리를 pako 6 으로 다시 묶어 붙인다(옛 앱은 형식 2 를 모른다고 안내). 설계 41절.
 //
 // 롬은 출력에 들어가지 않는다(바탕 롬과 같은 구간은 비우고, 패치는 차이만). 출력과 시험 결과(.wgba)는 롬을 가진 사람의
 // PC 안에서만 쓰고, 묶은 .wgba 는 나눠 주지 않는다.
@@ -21,7 +23,8 @@ import crypto from "crypto";
 import fs from "fs";
 import path from "path";
 import { deflate } from "../src-bundle/src/js/vendor/pako.js";
-import { buildGame, crc32, encodeRefill, packWgba, PATCH_HEADER, PATCH_MAGIC, PATCH_VERSION, readPatch, romInfo } from "../src-bundle/src/js/core/wgbp.js";
+import { buildGame, crc32, encodeRefill, CODE_LEVEL, packCodeAt, packWgba, PATCH_HEADER, PATCH_MAGIC, PATCH_VERSION, PATCH_VERSION_CODE, readPatch, romInfo } from "../src-bundle/src/js/core/wgbp.js";
+import { codeWasm, unpackedForm } from "../src-bundle/src/js/core/wgba-format.js";
 import { findRomRanges, indexRom } from "./lib/rom-ranges.mjs";
 import { makeBps } from "./lib/bps-make.mjs";
 import { sections, stripRom } from "./pack-wgba.mjs";
@@ -52,7 +55,12 @@ if (positional.length !== 3 || !bases.length || bases.some((b) => !b.file)) {
 }
 const [inputPath, targetPath, outPath] = positional;
 const t0 = Date.now();
-const wasm = new Uint8Array(stripRom(fs.readFileSync(inputPath)));
+// 입력이 code 를 묶은 .wgba(규격 1.1)면 code 를 푼 꼴로 비우기(바탕 롬과 같은 구간은 압축 전 바이트에서만 찾힘) — 형식 2,
+// 앱은 채운 뒤 pako 6 으로 code 를 다시 묶는다(manifest.code).
+const stripped = new Uint8Array(stripRom(fs.readFileSync(inputPath)));
+const codeForm = await unpackedForm(stripped);
+const wasm = codeForm ? codeForm.bytes : stripped;
+const codeInfo = codeForm ? { at: codeForm.at, size: codeForm.size, packed: codeForm.packed, method: "zlib", level: CODE_LEVEL } : null;
 const target = new Uint8Array(fs.readFileSync(targetPath));
 const roms = bases.map((b) => ({ ...b, bytes: new Uint8Array(fs.readFileSync(b.file)) }));
 const primary = roms[0];
@@ -62,13 +70,18 @@ if (roms.some((r) => r.sha1 === sha1(target))) throw new Error("--base 롬이 �
 
 console.log(`wasm ${wasm.length}바이트 SHA-1 ${sha1(wasm)} · 결과 롬 ${target.length}바이트 SHA-1 ${sha1(target)}`);
 const index = indexRom(primary.bytes);
-const ranges = findRomRanges(index, wasm, { min: options.min });
+// 구간 = wasm 구획마다(1.0 과 같은 기준). code 를 푼 꼴은 구획 머리가 맞지 않으므로 앞부분 · 푼 code 안의 원래 구획들 · 뒷부분
+const bufOf = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+const spans = codeForm
+  ? [[0, codeForm.at], ...sections(bufOf(codeWasm(codeForm.code))).map((s) => [s.start - 8 + codeForm.at, s.end - 8 + codeForm.at]), [codeForm.at + codeForm.size, wasm.length]].filter(([a, b]) => b > a)
+  : sections(bufOf(wasm)).map((s) => [s.start, s.end]);
+const ranges = findRomRanges(index, wasm, { min: options.min, spans });
 const blank = Uint8Array.from(wasm);
 for (const r of ranges) blank.fill(0, r.at, r.at + r.length);
 const refillBytes = ranges.reduce((s, r) => s + r.length, 0);
 const gaps = [];
 {
-  const all = sections(Buffer.from(wasm.buffer, wasm.byteOffset, wasm.byteLength)).map((s) => [s.start, s.end]);
+  const all = spans;
   for (const [s, e] of all) {
     let at = s;
     for (const r of ranges) {
@@ -107,9 +120,10 @@ for (const r of roms) {
 }
 const wasmEntry = put(blank);
 const tableEntry = put(encodeRefill(ranges), { zlib: false });
-const reference = await packWgba(wasm, target);
+const reference = await packWgba(codeInfo ? packCodeAt(wasm, codeInfo) : wasm, target);
+const patchVersion = codeInfo ? PATCH_VERSION_CODE : PATCH_VERSION;
 const manifest = {
-  format: PATCH_VERSION,
+  format: patchVersion,
   title: options.title || path.basename(outPath).replace(/\.wgbp$/i, ""),
   tool: "webGBA tools/make-wgbp.mjs",
   rom: { size: target.length, sha1: sha1(target) },
@@ -118,12 +132,13 @@ const manifest = {
   pack: { section: "webgba.rom", method: "zlib", impl: "pako 2.1.0", level: 9 },
   refill: { from: primary.sha1, count: ranges.length, bytes: refillBytes, table: tableEntry },
   bases: baseEntries,
+  ...(codeInfo ? { code: codeInfo } : {}),
 };
 const text = new TextEncoder().encode(JSON.stringify(manifest));
 const head = Buffer.alloc(PATCH_HEADER);
 head.write(PATCH_MAGIC, 0, "latin1");
 head.writeUInt16LE(PATCH_HEADER, 4);
-head[6] = PATCH_VERSION;
+head[6] = patchVersion;
 head.writeUInt32LE(text.length, 8);
 head.writeUInt32LE(crc32(text), 12);
 const out = Buffer.concat([head, text, ...blobs]);
@@ -146,7 +161,7 @@ for (const { label, bps } of patchBytes) {
 }
 if (leftover.length) problems.push(`비운 wasm 에 바탕 롬과 같은 구간이 ${leftover.length}개 남음`);
 const given = fs.readFileSync(inputPath);
-const givenRom = given.length !== wasm.length;
+const givenRom = given.length !== stripped.length;
 if (givenRom) console.log(`입력 .wgba 와 기준 .wgba: ${given.equals(Buffer.from(reference)) ? "바이트까지 같음" : "다름(입력은 다른 압축으로 묶였거나 롬이 다름)"}`);
 if (problems.length) {
   fs.rmSync(temp, { force: true });

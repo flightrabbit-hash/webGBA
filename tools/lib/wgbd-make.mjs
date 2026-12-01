@@ -10,8 +10,8 @@ import crypto from "crypto";
 import { makeBps } from "./bps-make.mjs";
 import { findRomRanges, indexRom } from "./rom-ranges.mjs";
 import { concat, romPayloadFrom } from "../../src-bundle/src/js/core/wgbp.js";
-import { applyDelta, DELTA_EXPANDED, DELTA_REBUILT, expandedSource, romPlace, writeDelta } from "../../src-bundle/src/js/core/wgba-update.js";
-import { gameExt, readTocFrom, unpackChunk, unpackRom } from "../../src-bundle/src/js/core/wgba-format.js";
+import { applyDelta, DELTA_CODE, DELTA_EXPANDED, DELTA_REBUILT, expandedSource, romPlace, writeDelta } from "../../src-bundle/src/js/core/wgba-update.js";
+import { gameExt, packedCodeEntry, readTocFrom, repackForm, unpackChunk, unpackedForm, unpackRom } from "../../src-bundle/src/js/core/wgba-format.js";
 
 const sha1 = (bytes) => crypto.createHash("sha1").update(bytes).digest();
 
@@ -80,7 +80,20 @@ export async function makeDelta(oldBytes, newBytes, { expand = true, origs = [],
   const oldRom = await romPlace(oldBytes);
   const newRom = await romPlace(newBytes);
   const sameRom = Boolean(oldRom && newRom && Buffer.from(oldRom.payload).equals(Buffer.from(newRom.payload)));
-  const ctx = { oldMeta, newMeta, newRom, sameRom, origs, log };
+  // 묶인 code(규격 1.1): 압축 바이트끼리는 거의 전부 달라서, 옛 쪽은 푼 code 를 바탕에 붙이고 새 쪽은 code 를 푼 꼴로 비교한다
+  // (앱이 pako 6 으로 다시 묶음 — 깃발 DELTA_CODE). 다시 묶은 결과가 새 파일과 바이트까지 같을 때만 쓴다.
+  const newPacked = Boolean(await packedCodeEntry(newBytes));
+  let codeForm = null;
+  let code = Boolean((await packedCodeEntry(oldBytes)) || newPacked);
+  if (newPacked) {
+    codeForm = await unpackedForm(newBytes);
+    if (!Buffer.from(await repackForm(codeForm.bytes)).equals(Buffer.from(newBytes))) {
+      log("묶인 code 를 pako 6 으로 다시 묶으면 바이트가 달라 code 를 풀지 않고 파일 그대로 비교합니다");
+      codeForm = null;
+      code = false;
+    }
+  }
+  const ctx = { oldMeta, newMeta, newRom, sameRom, origs, log, code, codeForm };
   // 롬이 그대로면 옛 롬 조각을 통째로 복사하므로 풀어 붙이지 않는다(적용이 빨라짐). 새 code 가 롬 바이트를 담아 원작 롬 검사에
   // 걸릴 때만 확장 바탕으로 다시 만든다 — 그 바이트는 패치 대신 사용자의 옛 롬에서 복사(SourceCopy)
   let made = await deltaWith(oldBytes, newBytes, expand && !sameRom, ctx);
@@ -97,11 +110,12 @@ export async function makeDelta(oldBytes, newBytes, { expand = true, origs = [],
   return made;
 }
 
-async function deltaWith(oldBytes, newBytes, expand, { oldMeta, newMeta, newRom, sameRom, origs, log }) {
+async function deltaWith(oldBytes, newBytes, expand, { oldMeta, newMeta, newRom, sameRom, origs, log, code, codeForm }) {
   const t0 = Date.now();
-  const base = expand ? await expandedSource(oldBytes) : { bytes: oldBytes, expanded: false };
-  let target = newBytes;
-  let flags = base.expanded ? DELTA_EXPANDED : 0;
+  const base = expand || code ? await expandedSource(oldBytes, { rom: expand, code }) : { bytes: oldBytes, expanded: false, code: false, splits: [] };
+  let target = codeForm ? codeForm.bytes : newBytes;
+  const shift = codeForm ? codeForm.size - codeForm.packed : 0;
+  let flags = (base.expanded ? DELTA_EXPANDED : 0) | (code ? DELTA_CODE : 0);
   let prefixLen = 0;
   let romLevel = 0;
   let romMethod = 0;
@@ -109,14 +123,14 @@ async function deltaWith(oldBytes, newBytes, expand, { oldMeta, newMeta, newRom,
     const { rom, header } = await unpackRom(newRom.payload);
     const again = romPayloadFrom(rom, Buffer.from(header.sha1, "hex"), { level: 9 });
     if (Buffer.from(again).equals(Buffer.from(newRom.payload))) {
-      target = concat([newBytes.subarray(0, newRom.start), rom]);
+      target = concat([target.subarray(0, newRom.start + shift), rom]);
       flags |= DELTA_REBUILT;
-      prefixLen = newRom.start;
+      prefixLen = newRom.start + shift;
       romLevel = 9;
       romMethod = 1;
     } else log("롬 조각을 pako 9 로 다시 묶으면 바이트가 달라 파일 그대로 비교합니다");
   }
-  const bps = makeBps(base.bytes, target, "", { split: base.expanded ? oldBytes.length : 0 });
+  const bps = makeBps(base.bytes, target, "", { split: base.splits });
   const tBps = Date.now();
   const bytes = writeDelta({
     flags,
@@ -140,6 +154,7 @@ async function deltaWith(oldBytes, newBytes, expand, { oldMeta, newMeta, newRom,
     info: {
       mode: flags & DELTA_REBUILT ? "rebuilt" : "file",
       expanded: base.expanded,
+      code: Boolean(flags & DELTA_CODE),
       bps: bps.length,
       size: bytes.length,
       oldMeta,

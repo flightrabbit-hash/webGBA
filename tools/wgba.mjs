@@ -3,6 +3,9 @@
 //   node tools/wgba.mjs pack -o <출력.wgba> --wasm <게임.wasm|.wgba> --manifest <manifest.json>
 //                       [--cart-dir <폴더>] [--label <그림>] [--front <그림>] [--spine <그림>]
 //                       [--js <게임.js>] [--js-store] [--data <이름>=<파일> …] [--data-store] [--rom <롬>] [--app <앱 폴더|.zip|.apk>]
+//                       [--code-compress store|zlib]
+//   (--code-compress zlib = 규격 1.1: code 를 pako 6 으로 묶어 구획 webgba.code 에 — 파일이 작아지지만 webGBA 0.12.1 이하는 못 엶
+//    ("새 webGBA 필요" 안내). 기본 store = 규격 1.0 그대로(지금까지와 바이트까지 같음))
 //   (.wmba = 같은 형식의 모바일 게임, 규격 13장: --app 이 앱 파일(jar·리소스·앱 설명)을 WMFS 묶음으로 롬 조각에 넣고, 설명서에 mobile 이 있어야 함)
 //   (.wapk = 처음부터 Android 로 만든 게임, 규격 14장: 설명서 mobile.platform "Android", --app 에 .apk 를 그대로 줘도 됨)
 //   node tools/wgba.mjs info <파일>                   목차·설명서 요약(파일 앞부분만 읽음). 목차가 없으면 옛 롬 구획 정보
@@ -25,6 +28,7 @@ import {
   checkWgba,
   codeWasm,
   KIND,
+  unpackCode,
   KIND_NAME,
   METHOD,
   packWgba,
@@ -62,7 +66,7 @@ function fileReader(file) {
 
 function parse(argv) {
   const opts = { data: [], positional: [] };
-  const takes = new Set(["-o", "--out", "--wasm", "--manifest", "--cart-dir", "--label", "--front", "--spine", "--js", "--rom", "--app"]);
+  const takes = new Set(["-o", "--out", "--wasm", "--manifest", "--cart-dir", "--label", "--front", "--spine", "--js", "--rom", "--app", "--code-compress"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--data") {
@@ -116,8 +120,15 @@ export function appBundleFrom(source) {
   return packAppBundle(files);
 }
 
-/** pack 명령 본체(다른 도구도 부름). 결과 { bytes, check, notes, entries, used }. */
-export async function packFiles({ wasm, manifest, cartDir, label, front, spine, js, jsStore = false, data = [], dataStore = false, rom, app }) {
+/** --code-compress 값 → METHOD(store·zlib). 없으면 store(규격 1.0). */
+export function codeMethodOf(value) {
+  if (value === undefined || value === "store") return METHOD.store;
+  if (value === "zlib") return METHOD.zlib;
+  throw new Error(`--code-compress 는 store 또는 zlib: ${value}`);
+}
+
+/** pack 명령 본체(다른 도구도 부름). 결과 { bytes, check, notes, entries, used }. codeMethod = METHOD.store(기본)·METHOD.zlib(규격 1.1). */
+export async function packFiles({ wasm, manifest, cartDir, label, front, spine, js, jsStore = false, data = [], dataStore = false, rom, app, codeMethod = METHOD.store }) {
   const { images, used } = collectImages({ cartDir, label, front, spine });
   const result = await packWgba({
     wasm: new Uint8Array(fs.readFileSync(wasm)),
@@ -127,6 +138,7 @@ export async function packFiles({ wasm, manifest, cartDir, label, front, spine, 
     jsMethod: jsStore ? METHOD.store : METHOD.zlib,
     data: data.map((d) => ({ name: d.name, bytes: new Uint8Array(fs.readFileSync(d.file)), method: dataStore ? METHOD.store : METHOD.zlib })),
     rom: app ? appBundleFrom(app) : rom ? new Uint8Array(fs.readFileSync(rom)) : null,
+    codeMethod,
   });
   return { ...result, used };
 }
@@ -162,7 +174,9 @@ function langLine(value) {
 }
 
 function printToc(toc) {
-  console.log(`목차 형식 ${toc.major}.${toc.minor} · 파일 ${n(toc.fileLen)}바이트 · 조각 ${toc.entries.length}개`);
+  console.log(`목차 형식 ${toc.major}.${toc.minor} · 파일 ${n(toc.fileLen)}바이트 · 조각 ${toc.entries.length}개 · 항목 ${toc.entryLen}바이트`);
+  const packed = toc.entries.find((e) => e.kind === KIND.packedCode);
+  if (packed) console.log(`code 묶음  zlib ${n(packed.end - packed.start)}바이트 → 풀면 ${n(packed.size)}바이트(규격 1.1, webGBA 0.12.1 이하는 못 엶)`);
   for (const e of toc.entries) {
     const method = e.method === METHOD.zlib ? "zlib" : "그대로";
     console.log(`  ${e.name.padEnd(12)} ${String(e.kindName).padEnd(8)} ${String(e.start).padStart(10)}–${String(e.end).padEnd(10)} ${method.padEnd(4)} ${n(e.size).padStart(12)}바이트 ${e.flags & 1 ? "필수" : "    "} ${e.sha256.slice(0, 16)}`);
@@ -272,6 +286,7 @@ async function extract(file, name, out) {
   const { e, stored } = await chunkOf(file, name);
   let bytes;
   if (e.kind === KIND.code) bytes = codeWasm(stored);
+  else if (e.kind === KIND.packedCode) bytes = codeWasm(await unpackCode(stored, e));
   else if (e.kind === KIND.rom) bytes = (await unpackRom(stored)).rom;
   else bytes = unpackChunk(stored, e);
   fs.writeFileSync(out, bytes);
@@ -291,13 +306,15 @@ async function strip(file, out) {
   for (const [part, { chunk }] of Object.entries(CART_PARTS)) if (byName(chunk)) images[part] = take(byName(chunk));
   const js = byName("js");
   const code = byName("code");
+  const packed = code.kind === KIND.packedCode;
   const result = await packWgba({
-    wasm: codeWasm(buf.subarray(code.start, code.end)),
+    wasm: codeWasm(packed ? await unpackCode(buf.subarray(code.start, code.end), code) : buf.subarray(code.start, code.end)),
     manifest,
     images,
     js: js ? take(js) : null,
     jsMethod: js?.method ?? METHOD.zlib,
     data: toc.entries.filter((e) => e.kind === KIND.data).map((e) => ({ name: e.name.slice(5), bytes: take(e), method: e.method })),
+    codeMethod: packed ? METHOD.zlib : METHOD.store,
   });
   await writeChecked(path.resolve(out), result.bytes);
   console.log(`롬 조각을 뺐습니다: ${n(buf.length)} → ${n(result.bytes.length)}바이트 · ${path.basename(out)}`);
@@ -327,6 +344,7 @@ export async function main(argv) {
       dataStore: Boolean(o["--data-store"]),
       rom: o["--rom"],
       app: o["--app"],
+      codeMethod: codeMethodOf(o["--code-compress"]),
     });
     for (const note of res.notes) console.log(`알림  ${note}`);
     const checked = await writeChecked(path.resolve(o["-o"]), res.bytes);
@@ -369,7 +387,7 @@ const UPDATE_USAGE = [
 ];
 
 function usage() {
-  console.error("사용법: node tools/wgba.mjs pack -o <출력.wgba> --wasm <게임.wasm> --manifest <manifest.json> [--cart-dir <폴더>] [--label|--front|--spine <그림>] [--js <게임.js>] [--data <이름>=<파일>] [--rom <롬>] [--app <앱 폴더|.zip|.apk>]   (.wmba 모바일·.wapk Android = --app, 규격 13·14장)");
+  console.error("사용법: node tools/wgba.mjs pack -o <출력.wgba> --wasm <게임.wasm> --manifest <manifest.json> [--cart-dir <폴더>] [--label|--front|--spine <그림>] [--js <게임.js>] [--data <이름>=<파일>] [--rom <롬>] [--app <앱 폴더|.zip|.apk>] [--code-compress store|zlib]   (.wmba 모바일·.wapk Android = --app, 규격 13·14장 · zlib = 규격 1.1, webGBA 0.12.1 이하는 못 엶)");
   console.error("        node tools/wgba.mjs info <파일> | check <파일> [--quick] | extract <파일> <조각> <출력> | strip <파일> <출력>");
   for (const line of UPDATE_USAGE) console.error(line);
   return 2;

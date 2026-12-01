@@ -9,9 +9,11 @@ export const ROM_ZLIB = 1;
 export const MAX_ROM = 0x02000000;
 export const MAX_ROM_PAYLOAD = 0x20000000;
 export const PACK_LEVEL = 9;
+export const CODE_LEVEL = 6;
 export const PATCH_MAGIC = "WGBP";
 export const PATCH_HEADER = 16;
 export const PATCH_VERSION = 1;
+export const PATCH_VERSION_CODE = 2;
 export const GBA_ROM_SIZE = 0x01000000;
 
 export class WgbpError extends Error {
@@ -108,6 +110,17 @@ function deflateSteps(rom, level, onProgress) {
   return deflator.result;
 }
 
+export function deflateBytes(bytes, { level = PACK_LEVEL, onProgress = null } = {}) {
+  return onProgress ? deflateSteps(bytes, level, onProgress) : deflate(bytes, { level });
+}
+
+export function packCodeAt(bytes, { at, size, packed, level = CODE_LEVEL }, onProgress = null) {
+  if (!Number.isInteger(at) || !Number.isInteger(size) || !Number.isInteger(packed) || at < 0 || size < 1 || at + size > bytes.length) throw new WgbpError("patchCorrupt", { why: "code" });
+  const stored = deflateBytes(bytes.subarray(at, at + size), { level, onProgress });
+  if (stored.length !== packed) throw new WgbpError("resultMismatch", { what: "code" });
+  return concat([bytes.subarray(0, at), stored, bytes.subarray(at + size)]);
+}
+
 export function romPayloadFrom(rom, sha1, { store = false, level = PACK_LEVEL, onProgress = null, max = MAX_ROM_PAYLOAD } = {}) {
   if (!rom.length) throw new WgbpError("romEmpty");
   if (rom.length > max) throw new WgbpError("romTooBig", { size: rom.length });
@@ -136,7 +149,7 @@ export function readPatch(bytes) {
   if (bytes.length < PATCH_HEADER || ascii(bytes, 0, 4) !== PATCH_MAGIC) throw new WgbpError("notPatch");
   const headerSize = u16(bytes, 4);
   const version = bytes[6];
-  if (version !== PATCH_VERSION) throw new WgbpError("patchVersion", { version });
+  if (version !== PATCH_VERSION && version !== PATCH_VERSION_CODE) throw new WgbpError("patchVersion", { version });
   const size = u32(bytes, 8);
   if (headerSize < PATCH_HEADER || headerSize + size > bytes.length) throw new WgbpError("patchCorrupt", { why: "header" });
   const text = bytes.subarray(headerSize, headerSize + size);
@@ -147,8 +160,9 @@ export function readPatch(bytes) {
   } catch {
     throw new WgbpError("patchCorrupt", { why: "manifest" });
   }
-  if (manifest?.format !== PATCH_VERSION) throw new WgbpError("patchVersion", { version: manifest?.format });
+  if (manifest?.format !== version) throw new WgbpError("patchVersion", { version: manifest?.format });
   for (const need of ["rom", "wasm", "wgba", "refill", "bases"]) if (!manifest[need]) throw new WgbpError("patchCorrupt", { why: "manifest" });
+  if (version === PATCH_VERSION_CODE && manifest.code?.method !== "zlib") throw new WgbpError("patchVersion", { version: `${version} code ${manifest.code?.method ?? "-"}` });
   return { manifest, blobs: bytes.subarray(headerSize + size) };
 }
 
@@ -382,7 +396,10 @@ export async function buildGame(patch, rom, { onStep = async () => {}, onProgres
   onProgress("verify", 1);
   await onStep("pack");
   onProgress("pack", 0);
-  const wgba = await packWgba(wasm, bytes, { level: manifest.pack?.level ?? PACK_LEVEL, onProgress: (value) => onProgress("pack", value) });
+  const code = manifest.format === PATCH_VERSION_CODE ? manifest.code : null;
+  const share = code ? code.size / (code.size + bytes.length) : 0;
+  const packed = code ? packCodeAt(wasm, code, (value) => onProgress("pack", value * share)) : wasm;
+  const wgba = await packWgba(packed, bytes, { level: manifest.pack?.level ?? PACK_LEVEL, onProgress: (value) => onProgress("pack", share + value * (1 - share)) });
   const wgbaSha1 = await sha1Hex(wgba);
   return { wgba, base: found.base, entry: found.entry, sha1: wgbaSha1, same: wgbaSha1 === manifest.wgba.sha1 };
 }

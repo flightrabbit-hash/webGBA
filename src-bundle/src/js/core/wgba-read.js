@@ -1,9 +1,10 @@
 // 앱(exe·웹)이 .wgba 를 열 때 쓰는 읽기 — 목차(webgba.toc)가 있으면 설명서·롬팩 그림·code·롬 조각을 꺼낸다.
 // 목차가 없는 옛 .wgba·.wasm 은 null(지금처럼 파일 전체를 컴파일하고 webgba.rom 구획을 찾는다).
-// code 조각만 컴파일하므로 롬·그림이 wasm 엔진 메모리에 올라가지 않는다. 조각마다 목차의 SHA-256 을 확인한다
+// code 조각만 컴파일하므로 롬·그림이 wasm 엔진 메모리에 올라가지 않는다. 묶인 code(규격 1.1)는 여기서 풀어 둔다(내장
+// DecompressionStream, 없으면 pako — 푼 결과는 wasm 머리를 붙인 버퍼라 compileCode 가 다시 복사하지 않음). 조각마다 목차의 SHA-256 을 확인한다
 // (롬팩 그림은 망가져도 그 그림만 빼고 연다 — 규격 6장). 문장은 t() 키를 코드에 그대로 적는다(i18n-keys 검사).
 import { t } from "../shell/i18n.js";
-import { androidOf, buildId, CART_PARTS, cartScale, CATEGORY_RE, checkManifest, codeWasm, FLAG_REQUIRED, GAME_GROUPS, imageHead, isMobile, KIND, KIND_NAME, LIMITS, NEEDS, parseAspect, ratioOf, readTocFrom, romHeader, sha256Hex, shownTitle, unpackChunk, WgbaError } from "./wgba-format.js";
+import { androidOf, buildId, CART_PARTS, cartScale, CATEGORY_RE, checkManifest, codeWasm, FLAG_REQUIRED, GAME_GROUPS, imageHead, isCodeKind, isMobile, KIND, KIND_NAME, LIMITS, NEEDS, parseAspect, ratioOf, readTocFrom, romHeader, sha256Hex, shownTitle, unpackChunk, unpackCode, WgbaError } from "./wgba-format.js";
 import { pickText } from "./lang-text.js";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -47,8 +48,8 @@ export async function readWgba(bytes) {
   checkManifest(manifest, errors, []);
   if (errors.length) throw new WgbaError(errors[0], "manifest");
   const ce = entry("code");
-  if (!ce) throw new WgbaError("조각 code 가 없습니다", "code");
-  const code = await stored(ce);
+  if (!ce || !isCodeKind(ce.kind)) throw new WgbaError("조각 code 가 없습니다", "code");
+  const code = ce.kind === KIND.packedCode ? await unpackCode(await stored(ce), ce) : await stored(ce);
   const re = entry("rom");
   let romPayload = null;
   let romSha1 = "";
