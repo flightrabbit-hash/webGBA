@@ -101,7 +101,7 @@ export async function diff(oldPath, newPath, out, { origs = [], expand = true } 
     if (info.orig.hits.some((hit) => hit.count)) throw new Error("패치에 원작 롬과 같은 바이트가 들어 있어 쓰지 않았습니다 — 이 버전은 .wgbp(전체 설치)로만 냅니다");
   } else if (await hasRom(newBytes)) console.log("경고  --orig 를 주지 않아 원작 롬 바이트 검사를 하지 않았습니다");
   writeAtomic(out, bytes);
-  console.log(`${a.id} ${a.version} → ${b.version} · ${info.mode === "rebuilt" ? "롬 다시 묶기" : "파일 그대로"}${info.expanded ? " · 확장 바탕" : ""}${info.sameRom ? " · 롬 같음" : ""}`);
+  console.log(`${a.id} ${a.version} → ${b.version} · ${info.mode === "rebuilt" ? "롬 다시 묶기" : "파일 그대로"}${info.code ? " · code 풀어 비교" : ""}${info.expanded ? " · 확장 바탕" : ""}${info.sameRom ? " · 롬 같음" : ""}`);
   console.log(`패치 ${path.basename(out)} ${n(bytes.length)}바이트(BPS ${n(info.bps)}) · SHA-256 ${sha256(bytes)} · 만들기 ${(info.makeMs / 1000).toFixed(1)}초 · 적용 확인 ${info.applyMs}ms`);
   return 0;
 }
@@ -169,7 +169,7 @@ async function directPatches({ dir, newBytes, meta, files, origs, from }) {
     from = from.filter((item) => !(item.sha1 === hash && item.to === newSha1));
     from.push({ sha1: hash, version: m.version, to: newSha1, patch: { url: rel, size: delta.length, sha256: digest } });
     made.push({ version: m.version, size: delta.length });
-    console.log(`바로 가는 패치 ${m.version} → ${meta.version} ${n(delta.length)}바이트(${info.mode === "rebuilt" ? "롬 다시 묶기" : "파일 그대로"}${info.expanded ? " · 확장 바탕" : ""}${info.orig ? ` · 원작 롬 ${info.orig.hits.length}개와 같은 구간 0` : ""}) · 만들기 ${(info.makeMs / 1000).toFixed(1)}초 → ${rel}`);
+    console.log(`바로 가는 패치 ${m.version} → ${meta.version} ${n(delta.length)}바이트(${info.mode === "rebuilt" ? "롬 다시 묶기" : "파일 그대로"}${info.code ? " · code 풀어 비교" : ""}${info.expanded ? " · 확장 바탕" : ""}${info.orig ? ` · 원작 롬 ${info.orig.hits.length}개와 같은 구간 0` : ""}) · 만들기 ${(info.makeMs / 1000).toFixed(1)}초 → ${rel}`);
   }
   return { from, made, skipped };
 }
