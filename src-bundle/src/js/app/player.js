@@ -285,7 +285,10 @@ export class Player {
       if (this.meter) this.meter.skip = true;
       this.syncClock();
       this.syncAway();
+      if (globalThis.document?.visibilityState === "hidden") this.flushSave();
     });
+    globalThis.addEventListener?.("pagehide", () => this.flushSave({ final: true }));
+    globalThis.addEventListener?.("beforeunload", () => this.flushSave({ final: true }));
     this.ctx = canvas.getContext("2d");
     this.image = this.ctx.createImageData(SCREEN_W, SCREEN_H);
     this.onStatus = onStatus ?? (() => {});
@@ -1257,6 +1260,23 @@ export class Player {
   async flushSave({ final = false } = {}) {
     clearTimeout(this.saveTimer);
     this.saveTimer = 0;
+    if (this.saveWriting) {
+      this.saveAgain = true;
+      return this.saveWriting;
+    }
+    this.saveWriting = this.writeSave(final);
+    try {
+      await this.saveWriting;
+    } finally {
+      this.saveWriting = null;
+    }
+    if (this.saveAgain) {
+      this.saveAgain = false;
+      await this.flushSave({ final: true });
+    }
+  }
+
+  async writeSave(final) {
     if (!this.host || !this.game || !(this.savePending || final)) return;
     const data = this.host.saveData();
     if (!data || !data.length || (!this.savePending && sameBytes(data, this.saveBase))) {
