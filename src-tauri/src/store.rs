@@ -6,7 +6,7 @@
 //!
 //! 세이브는 그 `.sav` 파일 자체를 열어 직접 덮어쓴다(`files::write_in_place`). 백업·옛 판 세이브 옮기기·비교는 없다
 //! (사용자 2026-10-27 "자동저장 기능은 같은 경로의 sav파일을 직접수정하는걸로 … 백업과 비교 등의 기능은 필요없어").
-//! 예외는 표준 세이브가 없을 때 한 번뿐 — 같은 폴더 같은 묶음의 옛 세이브 중 가장 최근 것을 표준 파일로 복사한다(원본은 그대로).
+//! 예외는 표준 세이브가 없을 때 한 번뿐 — 처음 연 파일 옆 세이브(없으면 같은 폴더 같은 묶음의 가장 최근 옛 세이브)를 표준 파일로 복사한다(원본은 그대로).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -277,10 +277,11 @@ fn old_saves(dir: &Path, game: &Path, group: &str, target: &Path) -> Vec<Old> {
     out
 }
 
-/// 가장 최근에 저장한 옛 세이브(같으면 연 파일 자기 것)의 내용을 표준 파일에 쓴다. 옛 세이브는 이름도 내용도 그대로 둔다.
+/// 표준 파일을 만들 옛 세이브: 지금 연 파일 옆 세이브(사용자 2026-12-02 "처음으로 열었던 파일로 표준 생성"), 없으면 같은 묶음 다른 게임의
+/// 옛 세이브 중 가장 최근 것. 그 내용을 표준 파일에 쓰고 옛 세이브는 이름도 내용도 그대로 둔다.
 /// 표준 파일을 쓰지 못하면 오류(만들다 만 표준 파일은 지움).
 fn adopt(found: &[Old], target: &Path) -> Result<String> {
-    let pick = found.iter().max_by_key(|o| (o.modified, o.own)).ok_or_else(|| Error::File(crate::i18n::tr("rs.emptySave")))?;
+    let pick = found.iter().find(|o| o.own).or_else(|| found.iter().max_by_key(|o| o.modified)).ok_or_else(|| Error::File(crate::i18n::tr("rs.emptySave")))?;
     let bytes = read(&pick.path)?;
     if bytes.is_empty() {
         return Err(Error::File(crate::i18n::tr("rs.emptySave")));
@@ -295,7 +296,7 @@ fn adopt(found: &[Old], target: &Path) -> Result<String> {
 
 /// 열 때 세이브 자리를 정한다. 표준 세이브 묶음이 있는 게임(`group_of`)은 같은 폴더의 `<묶음 id>.sav`:
 ///   - 표준 파일이 있으면 그것만(옆 `<이름>.sav` 가 있어도 읽지 않음, 알림 없음).
-///   - 없으면 같은 폴더 같은 묶음의 옛 세이브 중 가장 최근 것을 표준 파일로 복사(`copied`, 원본은 그대로).
+///   - 없으면 지금 연 파일 옆 세이브, 그것도 없으면 같은 폴더 같은 묶음의 옛 세이브 중 가장 최근 것을 표준 파일로 복사(`copied`, 원본은 그대로).
 ///   - 옛 세이브도 없으면 표준 파일(첫 저장 때 생김).
 ///
 /// 묶음이 없으면 지금처럼 옆 `<이름>.sav`. 복사에 실패하면 이번에는 옆 `<이름>.sav` 를 쓰고 다음에 열 때 다시 해 본다.
@@ -562,21 +563,43 @@ mod tests {
     }
 
     #[test]
-    fn of_two_old_saves_the_newest_is_copied_and_both_stay() {
+    fn of_two_old_saves_the_opened_files_own_is_copied_and_both_stay() {
         let dir = fresh("webgba-std-two");
         let first = put(&dir, "firered.wgba", &wgba(RAPID, false));
         put(&dir, "pokemon-rapid-v.2.1.0.wgba", &wgba(RAPID_NEW, true));
         age(&put(&dir, "firered.sav", b"older"), 3600);
         age(&put(&dir, "pokemon-rapid-v.2.1.0.sav", b"newer"), 60);
         let found = locate(&game(&first));
-        assert_eq!(found.copied.as_deref(), Some("pokemon-rapid-v.2.1.0.sav"), "가장 최근에 저장한 것");
-        assert_eq!(std::fs::read(dir.join("com.flightrabbit.rapid.sav")).unwrap(), b"newer");
-        assert_eq!(std::fs::read(dir.join("firered.sav")).unwrap(), b"older", "고르지 않은 것도 그대로");
-        assert_eq!(std::fs::read(dir.join("pokemon-rapid-v.2.1.0.sav")).unwrap(), b"newer");
+        assert_eq!(found.copied.as_deref(), Some("firered.sav"), "처음 연 파일 옆 세이브(더 오래돼도)");
+        assert_eq!(std::fs::read(dir.join("com.flightrabbit.rapid.sav")).unwrap(), b"older");
+        assert_eq!(std::fs::read(dir.join("firered.sav")).unwrap(), b"older", "원본 그대로");
+        assert_eq!(std::fs::read(dir.join("pokemon-rapid-v.2.1.0.sav")).unwrap(), b"newer", "고르지 않은 것도 그대로");
         assert_eq!(files_in(&dir).len(), 5, "다른 파일(백업 등)을 만들지 않는다");
         let other = locate(&game(&dir.join("pokemon-rapid-v.2.1.0.wgba")));
         assert_eq!((other.path, other.copied), (game(&dir.join("com.flightrabbit.rapid.sav")), None), "다른 래피드도 같은 표준 파일");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn opened_file_without_a_save_takes_another_old_save() {
+        let dir = fresh("webgba-std-noown");
+        let fresh_copy = put(&dir, "pokemon-rapid-v.2.2.0.wgba", &wgba(RAPID_NEW, true));
+        put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "firered.sav", b"only-one");
+        assert_eq!(locate(&game(&fresh_copy)).copied.as_deref(), Some("firered.sav"), "옛 세이브가 하나뿐이면 다른 파일 것이어도 복사");
+        assert_eq!(std::fs::read(dir.join("com.flightrabbit.rapid.sav")).unwrap(), b"only-one");
+
+        let dir2 = fresh("webgba-std-noown2");
+        let opened = put(&dir2, "rapid-new.wgba", &wgba(RAPID_NEW, true));
+        put(&dir2, "a.wgba", &wgba(RAPID, false));
+        put(&dir2, "b.wgba", &wgba(RAPID, false));
+        age(&put(&dir2, "a.sav", b"older"), 3600);
+        age(&put(&dir2, "b.sav", b"newer"), 60);
+        assert_eq!(locate(&game(&opened)).copied.as_deref(), Some("b.sav"), "연 파일 옆 세이브가 없으면 가장 최근 것");
+        assert_eq!(std::fs::read(dir2.join("com.flightrabbit.rapid.sav")).unwrap(), b"newer");
+        assert_eq!(files_in(&dir2).len(), 6, "원본 그대로");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&dir2).ok();
     }
 
     #[test]
