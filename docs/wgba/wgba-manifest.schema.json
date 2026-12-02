@@ -65,7 +65,8 @@
       "properties": {
         "kind": { "enum": ["flash", "storage", "localStorage", "files", "none"] },
         "maxSize": { "type": "integer", "minimum": 1, "maximum": 16777216, "default": 1048576 },
-        "files": { "type": "array", "maxItems": 8, "items": { "type": "string", "pattern": "^/[^\\0]{1,200}$" } }
+        "files": { "type": "array", "maxItems": 8, "items": { "type": "string", "pattern": "^/[^\\0]{1,200}$" } },
+        "group": { "type": "string", "maxLength": 64, "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$", "description": "Save group id (game id form). Desktop app: games of the same group in the same folder share one fixed-name standard save file" }
       }
     },
     "state": { "type": "object", "properties": { "use": { "type": "boolean" } } },

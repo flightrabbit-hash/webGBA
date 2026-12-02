@@ -47,6 +47,7 @@ export const core = {
   pickFile: (options) => invoke("pick_file", { options }),
   pickSave: (options) => invoke("pick_save", { options }),
   pickFolder: (options) => invoke("pick_folder", { options }),
+  saveLocate: (game) => invoke("save_locate", { game }),
   saveRead: async (game) => bytesOf(await invoke("save_read", { game })),
   saveWrite: (game, bytes) => invoke("save_write", bytes, { headers: { "x-game": encodeURIComponent(game) } }),
   saveImport: (game, source) => invoke("save_import", { game, source }),

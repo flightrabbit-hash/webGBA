@@ -940,6 +940,7 @@ export function checkManifest(m, errors, warnings) {
   const save = m.save ?? {};
   if (save.kind !== undefined && !["flash", "storage", "localStorage", "files", "none"].includes(save.kind)) errors.push(`save.kind 가 규칙 밖입니다: ${save.kind}`);
   if (save.maxSize !== undefined && (!Number.isInteger(save.maxSize) || save.maxSize < 1 || save.maxSize > 16 * 1024 * 1024)) errors.push("save.maxSize 는 1~16MB");
+  if (save.group !== undefined && (typeof save.group !== "string" || save.group.length > 64 || !ID_RE.test(save.group))) warnings.push(`save.group 이 게임 id 규칙 밖이라 표준 세이브 없이 엽니다: ${JSON.stringify(save.group)}`);
   if (m.input?.preset !== undefined && !["gba", "none"].includes(m.input.preset)) errors.push(`input.preset 이 gba·none 이 아닙니다: ${m.input.preset}`);
   // preset 기본값: ① gba · ② none (규격 5.1, resolveInput 과 같음)
   const presetGba = (m.input?.preset ?? (m.runtime === "script" ? "none" : "gba")) === "gba";

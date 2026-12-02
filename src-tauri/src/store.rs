@@ -1,12 +1,17 @@
 //! 세이브·상태 파일 자리.
 //!
 //!   세이브  연 파일 바로 옆 `<연 파일 이름>.sav` 하나(.gba·.zip·.wgba·.wasm 모두, 사용자 2026-10-27)
+//!           단, 표준 세이브 묶음이 있는 .wgba 는 같은 폴더의 이름 고정 `<표준 이름>.sav`(사용자 2026-12-02, `locate`)
 //!   상태    gba/<n>  bin/state/<n>.ssN      web/<n>  bin/web/<n>/state.ssN
 //!
 //! 세이브는 그 `.sav` 파일 자체를 열어 직접 덮어쓴다(`files::write_in_place`). 백업·옛 판 세이브 옮기기·비교는 없다
 //! (사용자 2026-10-27 "자동저장 기능은 같은 경로의 sav파일을 직접수정하는걸로 … 백업과 비교 등의 기능은 필요없어").
+//! 예외는 표준 세이브로 처음 옮길 때 한 번뿐 — 옛 이름 세이브를 `<이름>.backup.sav` 로 이름만 바꿔 남긴다.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use serde::Serialize;
 
@@ -146,6 +151,262 @@ pub fn write(path: &Path, bytes: &[u8]) -> Result<Written> {
     Ok(Written { action: "written", path: shown })
 }
 
+/* ── 표준 세이브(같은 폴더의 같은 묶음 게임이 함께 쓰는 이름 고정 세이브, 사용자 2026-12-02) ── */
+
+/// 설명서에 `save.group` 이 없어도 표준 세이브를 쓰는 게임 id. 옛 래피드 .wgba(설명서에 묶음 칸이 없음)도 이 표로 알아본다.
+const BUILTIN_GROUPS: [&str; 1] = ["com.flightrabbit.rapid"];
+/// 묶음 → 표준 세이브 파일 이름(확장자 앞). 표에 없으면 묶음 id 그대로(`io.example.game.sav`).
+const STD_NAMES: [(&str, &str); 1] = [("com.flightrabbit.rapid", "pokemon-rapid")];
+/// 표준으로 옮긴 옛 세이브의 새 이름 `<이름>.backup.sav`(이미 있으면 `<이름>.backup-2.sav` …).
+const BACKUP_TAG: &str = "backup";
+const BACKUP_MAX: usize = 99;
+
+/// 게임 id 규칙(JS `ID_RE`): 소문자·숫자 덩어리를 `.`·`-` 하나로 잇고 `.` 이 하나 이상, 64자 이하.
+pub fn valid_id(id: &str) -> bool {
+    if id.is_empty() || id.len() > 64 {
+        return false;
+    }
+    let (mut after_sep, mut dot) = (true, false);
+    for c in id.chars() {
+        match c {
+            'a'..='z' | '0'..='9' => after_sep = false,
+            '.' | '-' if !after_sep => {
+                after_sep = true;
+                dot |= c == '.';
+            }
+            _ => return false,
+        }
+    }
+    !after_sep && dot
+}
+
+/// 설명서 → 표준 세이브 묶음: 규칙에 맞는 `save.group`, 없으면 게임 id 가 `BUILTIN_GROUPS` 에 있을 때 그 id.
+pub fn group_of_manifest(manifest: &serde_json::Value) -> Option<String> {
+    if let Some(group) = manifest.pointer("/save/group").and_then(|g| g.as_str()).filter(|g| valid_id(g)) {
+        return Some(group.to_string());
+    }
+    let id = manifest.get("id")?.as_str()?;
+    BUILTIN_GROUPS.contains(&id).then(|| id.to_string())
+}
+
+/// 연 파일 → 표준 세이브 묶음. 목차·설명서가 있는 .wgba(.wasm 으로 이름을 바꾼 것 포함)만, 그 밖은 None(옆 `.sav` 그대로).
+pub fn group_of(game: &Path) -> Option<String> {
+    let ext = game.extension()?.to_str()?.to_ascii_lowercase();
+    if ext != "wgba" && ext != "wasm" {
+        return None;
+    }
+    group_of_manifest(&crate::embed::manifest(game)?)
+}
+
+/// 묶음 → 표준 세이브 파일 이름.
+pub fn std_name(group: &str) -> String {
+    let stem = STD_NAMES.iter().find(|(g, _)| *g == group).map(|(_, name)| name.to_string()).unwrap_or_else(|| clean_name(group));
+    format!("{stem}.sav")
+}
+
+/// 연 파일 → 지금 읽고 쓰는 세이브. 열 때 `locate` 가 정해 두고, 저장마다 설명서를 다시 읽지 않는다
+/// (자동 업데이트가 .wgba 를 바꾸는 중에 저장이 와도 자리가 바뀌지 않게).
+static BOUND: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
+
+fn bound_key(game: &str) -> String {
+    game.replace('/', "\\").to_lowercase()
+}
+
+fn bind(game: &str, save: &Path) {
+    let mut guard = BOUND.lock().unwrap_or_else(|p| p.into_inner());
+    guard.get_or_insert_with(HashMap::new).insert(bound_key(game), save.to_path_buf());
+}
+
+fn bound(game: &str) -> Option<PathBuf> {
+    let guard = BOUND.lock().unwrap_or_else(|p| p.into_inner());
+    guard.as_ref()?.get(&bound_key(game)).cloned()
+}
+
+/// 연 파일의 세이브 자리. 열 때 정해 둔 것, 없으면 지금 정한다(`locate`, 옮기기 포함).
+pub fn save_of(game: &str) -> PathBuf {
+    bound(game).unwrap_or_else(|| PathBuf::from(locate(game).path))
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    bound_key(&a.to_string_lossy()) == bound_key(&b.to_string_lossy())
+}
+
+/// 이름 바꾼 파일: 원래 이름 → 새 이름(못 바꿨으면 None, 원래 이름 그대로 남음).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Renamed {
+    pub from: String,
+    pub to: Option<String>,
+}
+
+/// 표준 세이브로 옮긴 내용. `from` 의 내용을 표준 파일에 쓰고 `from` 은 백업 이름으로 바꿨다.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Moved {
+    pub from: Renamed,
+    /// 같은 폴더 같은 묶음의 다른 옛 세이브(더 오래된 것) — 내용은 쓰지 않고 백업 이름으로만 바꿈.
+    pub others: Vec<Renamed>,
+}
+
+/// 열 때 정한 세이브.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Located {
+    /// 읽고 쓸 세이브 경로.
+    pub path: String,
+    /// 표준 세이브 묶음. None 이면 연 파일 옆 `<이름>.sav`.
+    pub group: Option<String>,
+    /// 이번에 옛 세이브를 표준으로 옮겼으면 그 내용.
+    pub moved: Option<Moved>,
+    /// 표준 세이브가 있는데 연 파일 옆 `<이름>.sav` 도 있음(옛 앱이 새로 쓴 것 등, 읽지 않음) — 그 파일 이름.
+    pub unused: Option<String>,
+}
+
+/// 같은 폴더에서 표준으로 옮길 후보 세이브.
+struct Old {
+    path: PathBuf,
+    modified: SystemTime,
+    own: bool,
+}
+
+/// 같은 폴더의 같은 묶음 게임(.wgba·.wasm) 옆 `<이름>.sav` 중 내용이 있는 것. 연 파일 자기 것은 폴더를 못 읽어도 넣는다.
+fn old_saves(dir: &Path, game: &Path, group: &str, target: &Path) -> Vec<Old> {
+    let mut games = vec![game.to_path_buf()];
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        games.extend(entries.flatten().map(|e| e.path()).filter(|p| {
+            let ext = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+            (ext == "wgba" || ext == "wasm") && !same_path(p, game) && p.is_file()
+        }));
+    }
+    let mut out: Vec<Old> = Vec::new();
+    for path in games {
+        let own = same_path(&path, game);
+        let sav = path.with_extension("sav");
+        if same_path(&sav, target) || out.iter().any(|o| same_path(&o.path, &sav)) {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&sav) else { continue };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        // 다른 게임은 세이브가 있을 때만 설명서를 읽는다(목차·설명서 조각만).
+        if !own && group_of(&path).as_deref() != Some(group) {
+            continue;
+        }
+        out.push(Old { path: sav, modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), own });
+    }
+    out
+}
+
+/// `<이름>.sav` → 아직 없는 백업 이름 `<이름>.backup.sav`·`<이름>.backup-2.sav` ….
+fn backup_of(save: &Path) -> Option<PathBuf> {
+    let stem = save.file_stem()?.to_string_lossy().into_owned();
+    let dir = save.parent()?;
+    (1..=BACKUP_MAX)
+        .map(|n| dir.join(if n == 1 { format!("{stem}.{BACKUP_TAG}.sav") } else { format!("{stem}.{BACKUP_TAG}-{n}.sav") }))
+        .find(|p| !p.exists())
+}
+
+/// 옛 세이브를 백업 이름으로 바꾼다. OneDrive·백신이 잠깐 잡고 있으면 짧게 몇 번 다시 해 본다.
+fn rename_to_backup(save: &Path) -> Renamed {
+    let from = name_of(save);
+    let Some(to) = backup_of(save) else {
+        crate::logging::write("WARN", &format!("[세이브] 백업 이름을 정하지 못해 그대로 둠 {}", save.display()));
+        return Renamed { from, to: None };
+    };
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(save, &to) {
+            Ok(()) => return Renamed { from, to: Some(name_of(&to)) },
+            Err(e) if tries < 8 && e.kind() != std::io::ErrorKind::NotFound => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            Err(e) => {
+                crate::logging::write("WARN", &format!("[세이브] 백업 이름으로 바꾸지 못해 그대로 둠 {}: {e}", save.display()));
+                return Renamed { from, to: None };
+            }
+        }
+    }
+}
+
+/// 가장 최근에 저장한 옛 세이브(같으면 연 파일 자기 것)를 표준 파일에 쓰고, 옛 세이브는 모두 백업 이름으로 바꾼다.
+/// 표준 파일을 쓰지 못하면 아무것도 바꾸지 않고 오류.
+fn adopt(found: &[Old], target: &Path) -> Result<Moved> {
+    let pick = found.iter().max_by_key(|o| (o.modified, o.own)).ok_or_else(|| Error::File(crate::i18n::tr("rs.emptySave")))?;
+    let bytes = read(&pick.path)?;
+    if bytes.is_empty() {
+        return Err(Error::File(crate::i18n::tr("rs.emptySave")));
+    }
+    crate::files::write_atomic(target, &bytes)?;
+    if std::fs::read(target).map(|now| now != bytes).unwrap_or(true) {
+        let _ = std::fs::remove_file(target);
+        return Err(Error::File(format!("{}: verify", target.display())));
+    }
+    let from = rename_to_backup(&pick.path);
+    let others = found.iter().filter(|o| !std::ptr::eq(*o, pick)).map(|o| rename_to_backup(&o.path)).collect();
+    Ok(Moved { from, others })
+}
+
+/// 열 때 세이브 자리를 정한다. 표준 세이브 묶음이 있는 게임(`group_of`)은 같은 폴더의 `<표준 이름>.sav`:
+///   - 표준 파일이 있으면 그것(옆 `<이름>.sav` 가 있어도 읽지 않고 `unused` 로 알림).
+///   - 없으면 같은 폴더 같은 묶음의 옛 세이브 중 가장 최근 것을 표준으로 옮기고 옛 것은 모두 `<이름>.backup.sav` 로(`moved`).
+///   - 옛 세이브도 없으면 표준 파일(첫 저장 때 생김).
+///
+/// 묶음이 없으면 지금처럼 옆 `<이름>.sav`. 옮기기에 실패하면 이번에는 옆 `<이름>.sav` 를 쓰고 다음에 열 때 다시 해 본다.
+pub fn locate(game: &str) -> Located {
+    let game_path = Path::new(game);
+    let beside = beside_of(game);
+    let Some(group) = group_of(game_path) else {
+        bind(game, &beside);
+        return Located { path: beside.to_string_lossy().into_owned(), group: None, moved: None, unused: None };
+    };
+    let dir = game_path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let target = dir.join(std_name(&group));
+    let mut out = Located { path: target.to_string_lossy().into_owned(), group: Some(group.clone()), moved: None, unused: None };
+    if target.exists() {
+        if !same_path(&beside, &target) && std::fs::metadata(&beside).map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
+            out.unused = Some(name_of(&beside));
+        }
+        bind(game, &target);
+        return out;
+    }
+    let found = old_saves(&dir, game_path, &group, &target);
+    if found.is_empty() {
+        bind(game, &target);
+        return out;
+    }
+    match adopt(&found, &target) {
+        Ok(moved) => {
+            let others: Vec<String> = moved.others.iter().map(|r| format!("{} → {}", r.from, r.to.as_deref().unwrap_or("(그대로)"))).collect();
+            crate::logging::write(
+                "INFO",
+                &format!(
+                    "[세이브] 표준 세이브로 옮김 {} → {} · 원본 {} → {}{}",
+                    moved.from.from,
+                    name_of(&target),
+                    moved.from.from,
+                    moved.from.to.as_deref().unwrap_or("(그대로)"),
+                    if others.is_empty() { String::new() } else { format!(" · 다른 옛 세이브 {}", others.join(", ")) }
+                ),
+            );
+            bind(game, &target);
+            out.moved = Some(moved);
+        }
+        Err(e) => {
+            crate::logging::write("WARN", &format!("[세이브] 표준 세이브로 옮기지 못해 이번에는 옆 세이브를 씀 {}: {e}", beside.display()));
+            bind(game, &beside);
+            out.path = beside.to_string_lossy().into_owned();
+            out.group = None;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +499,244 @@ mod tests {
         std::fs::create_dir_all(dir.join("game.sav")).unwrap();
         assert!(read(&dir.join("game.sav")).is_err(), "읽지 못하면 빈 세이브로 시작하지 않는다");
         assert!(write(&dir.join("game.sav"), b"x").is_err(), "폴더면 쓰지 못한다");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /* ── 표준 세이브 ── */
+
+    const RAPID: &str = r#"{"wgba":1,"id":"com.flightrabbit.rapid","version":"2.1.0","name":"Rapid","runtime":"webapi","save":{"kind":"flash"}}"#;
+    const RAPID_NEW: &str = r#"{"wgba":1,"id":"com.flightrabbit.rapid","version":"2.2.0","name":"Rapid","runtime":"webapi","save":{"kind":"flash","group":"com.flightrabbit.rapid"}}"#;
+    const ARCADE: &str = r#"{"wgba":1,"id":"com.flightrabbit.rapid-arcade","version":"2.2.0","name":"Arcade","runtime":"webapi","save":{"group":"com.flightrabbit.rapid"}}"#;
+    const OTHER: &str = r#"{"wgba":1,"id":"io.example.other","version":"1.0.0","name":"Other","runtime":"webapi"}"#;
+
+    fn leb(mut n: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+
+    /// 목차(manifest 항목 하나) + 설명서 조각만 있는 .wgba 모양. `zlib` 이면 설명서를 zlib 으로 묶는다.
+    fn wgba(manifest: &str, zlib: bool) -> Vec<u8> {
+        let raw = manifest.as_bytes();
+        let stored = if zlib {
+            use std::io::Write;
+            let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(raw).unwrap();
+            enc.finish().unwrap()
+        } else {
+            raw.to_vec()
+        };
+        let mut name = leb(10);
+        name.extend_from_slice(b"webgba.toc");
+        let payload_len = name.len() + 16 + 80;
+        let start = 8 + 1 + leb(payload_len).len() + payload_len;
+        let mut toc = Vec::new();
+        toc.extend_from_slice(b"WGTC");
+        toc.extend_from_slice(&[1, 0]);
+        toc.extend_from_slice(&16u16.to_le_bytes());
+        toc.extend_from_slice(&80u16.to_le_bytes());
+        toc.extend_from_slice(&1u16.to_le_bytes());
+        toc.extend_from_slice(&((start + stored.len()) as u32).to_le_bytes());
+        let mut entry = vec![0u8; 80];
+        entry[..8].copy_from_slice(b"manifest");
+        entry[32..36].copy_from_slice(&(start as u32).to_le_bytes());
+        entry[36..40].copy_from_slice(&((start + stored.len()) as u32).to_le_bytes());
+        entry[40..44].copy_from_slice(&(raw.len() as u32).to_le_bytes());
+        entry[44] = u8::from(zlib);
+        entry[45] = 1;
+        toc.extend(entry);
+        let mut out = b"\0asm\x01\0\0\0\0".to_vec();
+        out.extend(leb(payload_len));
+        out.extend(name);
+        out.extend(toc);
+        assert_eq!(out.len(), start);
+        out.extend(stored);
+        out
+    }
+
+    fn put(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn age(path: &Path, secs_ago: u64) {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(SystemTime::now() - std::time::Duration::from_secs(secs_ago)).unwrap();
+    }
+
+    fn game(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn group_ids_follow_the_game_id_rule() {
+        for ok in ["com.flightrabbit.rapid", "a.b", "io.example-x.game-2"] {
+            assert!(valid_id(ok), "{ok}");
+        }
+        for bad in ["", "rapid", "Com.x", "a..b", ".a.b", "a.b.", "a-.b", "a.b/c", "a.b\\c", &format!("a.{}", "b".repeat(63))] {
+            assert!(!valid_id(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn group_comes_from_the_manifest_or_the_builtin_list() {
+        let m = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        assert_eq!(group_of_manifest(&m(RAPID)).as_deref(), Some("com.flightrabbit.rapid"), "옛 래피드(묶음 칸 없음)는 게임 id 로");
+        assert_eq!(group_of_manifest(&m(RAPID_NEW)).as_deref(), Some("com.flightrabbit.rapid"));
+        assert_eq!(group_of_manifest(&m(ARCADE)).as_deref(), Some("com.flightrabbit.rapid"), "아케이드는 save.group 으로");
+        assert_eq!(group_of_manifest(&m(OTHER)), None, "묶음 없는 게임은 지금 그대로");
+        assert_eq!(group_of_manifest(&m(r#"{"id":"io.example.x","save":{"group":"../x"}}"#)), None, "규칙 밖 묶음은 쓰지 않는다");
+        assert_eq!(group_of_manifest(&m(r#"{"id":"com.flightrabbit.rapid","save":{"group":5}}"#)).as_deref(), Some("com.flightrabbit.rapid"));
+        assert_eq!(std_name("com.flightrabbit.rapid"), "pokemon-rapid.sav");
+        assert_eq!(std_name("io.example.game"), "io.example.game.sav");
+    }
+
+    #[test]
+    fn group_is_read_from_the_toc_manifest_only() {
+        let dir = fresh("webgba-std-manifest");
+        assert_eq!(group_of(&put(&dir, "a.wgba", &wgba(RAPID, false))).as_deref(), Some("com.flightrabbit.rapid"));
+        assert_eq!(group_of(&put(&dir, "b.wgba", &wgba(ARCADE, true))).as_deref(), Some("com.flightrabbit.rapid"), "zlib 설명서");
+        assert_eq!(group_of(&put(&dir, "c.wasm", &wgba(RAPID, false))).as_deref(), Some("com.flightrabbit.rapid"), ".wasm 으로 이름을 바꾼 .wgba");
+        assert_eq!(group_of(&put(&dir, "d.gba", &wgba(RAPID, false))), None, ".gba 는 보지 않는다");
+        assert_eq!(group_of(&put(&dir, "e.wgba", b"\0asm\x01\0\0\0")), None, "목차 없는 옛 .wgba");
+        assert_eq!(group_of(&put(&dir, "f.wgba", &wgba("{broken", false))), None, "망가진 설명서");
+        assert_eq!(group_of(&dir.join("none.wgba")), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn one_old_save_moves_to_the_standard_file() {
+        let dir = fresh("webgba-std-one");
+        let rapid = put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "firered.sav", b"old-progress");
+        let found = locate(&game(&rapid));
+        assert_eq!(found.path, game(&dir.join("pokemon-rapid.sav")));
+        assert_eq!(found.group.as_deref(), Some("com.flightrabbit.rapid"));
+        assert_eq!(found.moved, Some(Moved { from: Renamed { from: "firered.sav".into(), to: Some("firered.backup.sav".into()) }, others: vec![] }));
+        assert_eq!(std::fs::read(dir.join("pokemon-rapid.sav")).unwrap(), b"old-progress");
+        assert_eq!(std::fs::read(dir.join("firered.backup.sav")).unwrap(), b"old-progress", "원본은 백업 이름으로 남는다");
+        assert_eq!(files_in(&dir), ["firered.backup.sav", "firered.wgba", "pokemon-rapid.sav"]);
+        assert_eq!(save_of(&game(&rapid)), dir.join("pokemon-rapid.sav"), "저장·읽기는 표준 파일로");
+
+        assert_eq!(write(&save_of(&game(&rapid)), b"new-progress").unwrap().action, "written");
+        let again = locate(&game(&rapid));
+        assert!(again.moved.is_none() && again.unused.is_none(), "두 번째부터는 옮기지 않는다");
+        assert_eq!(std::fs::read(dir.join("pokemon-rapid.sav")).unwrap(), b"new-progress");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn of_two_old_saves_the_newest_moves_and_both_become_backups() {
+        let dir = fresh("webgba-std-two");
+        let first = put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "pokemon-rapid-v.2.1.0.wgba", &wgba(RAPID_NEW, true));
+        age(&put(&dir, "firered.sav", b"older"), 3600);
+        age(&put(&dir, "pokemon-rapid-v.2.1.0.sav", b"newer"), 60);
+        put(&dir, "firered.backup.sav", b"taken");
+        let found = locate(&game(&first));
+        let moved = found.moved.expect("옮김");
+        assert_eq!(moved.from, Renamed { from: "pokemon-rapid-v.2.1.0.sav".into(), to: Some("pokemon-rapid-v.2.1.0.backup.sav".into()) }, "가장 최근에 저장한 것");
+        assert_eq!(moved.others, vec![Renamed { from: "firered.sav".into(), to: Some("firered.backup-2.sav".into()) }], "백업 이름이 있으면 -2");
+        assert_eq!(std::fs::read(dir.join("pokemon-rapid.sav")).unwrap(), b"newer");
+        assert_eq!(std::fs::read(dir.join("firered.backup-2.sav")).unwrap(), b"older");
+        assert_eq!(std::fs::read(dir.join("firered.backup.sav")).unwrap(), b"taken", "있던 백업은 그대로");
+        assert_eq!(locate(&game(&dir.join("pokemon-rapid-v.2.1.0.wgba"))).path, game(&dir.join("pokemon-rapid.sav")), "다른 래피드도 같은 표준 파일");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn existing_standard_file_wins_and_old_name_is_only_reported() {
+        let dir = fresh("webgba-std-exists");
+        let rapid = put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "pokemon-rapid.sav", b"standard");
+        put(&dir, "firered.sav", b"written-by-old-app");
+        let found = locate(&game(&rapid));
+        assert_eq!(found.path, game(&dir.join("pokemon-rapid.sav")));
+        assert!(found.moved.is_none());
+        assert_eq!(found.unused.as_deref(), Some("firered.sav"), "옛 이름 세이브는 읽지 않고 알리기만");
+        assert_eq!(std::fs::read(dir.join("firered.sav")).unwrap(), b"written-by-old-app", "건드리지 않는다");
+        assert_eq!(std::fs::read(dir.join("pokemon-rapid.sav")).unwrap(), b"standard");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn standard_file_is_per_folder() {
+        let root = fresh("webgba-std-folders");
+        let (a, b) = (root.join("a"), root.join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        put(&a, "firered.wgba", &wgba(RAPID, false));
+        put(&a, "pokemon-rapid.sav", b"folder-a");
+        let in_b = put(&b, "rapid.wgba", &wgba(RAPID, false));
+        put(&b, "rapid.sav", b"folder-b");
+        let found = locate(&game(&in_b));
+        assert_eq!(found.path, game(&b.join("pokemon-rapid.sav")), "다른 폴더는 그 폴더의 표준 파일");
+        assert_eq!(std::fs::read(b.join("pokemon-rapid.sav")).unwrap(), b"folder-b");
+        assert_eq!(std::fs::read(a.join("pokemon-rapid.sav")).unwrap(), b"folder-a", "다른 폴더 것은 그대로");
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn games_without_a_group_keep_their_own_save() {
+        let dir = fresh("webgba-std-none");
+        let other = put(&dir, "other.wgba", &wgba(OTHER, false));
+        put(&dir, "other.sav", b"other-save");
+        let rom = put(&dir, "game.gba", b"rom");
+        let found = locate(&game(&other));
+        assert_eq!((found.path, found.group, found.moved), (game(&dir.join("other.sav")), None, None));
+        assert_eq!(locate(&game(&rom)).path, game(&dir.join("game.sav")));
+        assert_eq!(save_of(&game(&rom)), dir.join("game.sav"));
+
+        let rapid = put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "firered.sav", b"rapid-save");
+        let moved = locate(&game(&rapid)).moved.expect("옮김");
+        assert!(moved.others.is_empty(), "묶음 없는 게임 세이브는 후보가 아니다");
+        assert_eq!(std::fs::read(dir.join("other.sav")).unwrap(), b"other-save");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn arcade_joins_the_rapid_standard_file() {
+        let dir = fresh("webgba-std-arcade");
+        put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "pokemon-rapid.sav", b"rapid");
+        let arcade = put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
+        let found = locate(&game(&arcade));
+        assert_eq!(found.path, game(&dir.join("pokemon-rapid.sav")));
+        assert!(found.moved.is_none() && found.unused.is_none());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn file_named_like_the_standard_save_needs_no_move() {
+        let dir = fresh("webgba-std-samename");
+        let rapid = put(&dir, "pokemon-rapid.wgba", &wgba(RAPID, false));
+        let first = locate(&game(&rapid));
+        assert_eq!((first.path.as_str(), first.moved.is_none()), (game(&dir.join("pokemon-rapid.sav")).as_str(), true));
+        put(&dir, "pokemon-rapid.sav", b"same");
+        let again = locate(&game(&rapid));
+        assert!(again.moved.is_none() && again.unused.is_none(), "옆 세이브가 곧 표준 파일");
+        assert_eq!(files_in(&dir), ["pokemon-rapid.sav", "pokemon-rapid.wgba"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn empty_old_saves_are_not_moved() {
+        let dir = fresh("webgba-std-empty");
+        let rapid = put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "firered.sav", b"");
+        let found = locate(&game(&rapid));
+        assert!(found.moved.is_none());
+        assert_eq!(found.path, game(&dir.join("pokemon-rapid.sav")));
+        assert_eq!(files_in(&dir), ["firered.sav", "firered.wgba"], "표준 파일은 첫 저장 때 생긴다");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

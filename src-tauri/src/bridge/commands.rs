@@ -213,11 +213,17 @@ pub async fn pick_folder<R: Runtime>(webview: WebviewWindow<R>, options: Option<
     offload(move || picker::folder(options.unwrap_or_default(), owner)).await
 }
 
-/* ── 세이브(연 파일 옆 `<이름>.sav`, 그 파일을 직접 덮어씀) ── */
+/* ── 세이브(연 파일 옆 `<이름>.sav` 또는 같은 폴더 표준 세이브, 그 파일을 직접 덮어씀) ── */
+
+/// 열 때 세이브 자리를 정한다(표준 세이브 묶음이면 같은 폴더 표준 파일, 처음이면 옛 세이브를 옮김). 이후 읽기·쓰기는 그 자리로.
+#[tauri::command]
+pub async fn save_locate(game: String) -> Result<store::Located> {
+    offload(move || Ok(store::locate(&game))).await
+}
 
 #[tauri::command]
 pub async fn save_read(game: String) -> Result<Response> {
-    offload(move || store::read(&store::beside_of(&game)).map(Response::new)).await
+    offload(move || store::read(&store::save_of(&game)).map(Response::new)).await
 }
 
 /// 게임이 쓴 세이브. 원시 본문 + 헤더 `x-game`(연 파일 경로).
@@ -226,7 +232,7 @@ pub async fn save_write(request: Request<'_>) -> Result<store::Written> {
     let game = header(&request, "x-game")?;
     let bytes = raw_body(&request)?;
     let size = bytes.len();
-    let done = offload(move || store::write(&store::beside_of(&game), &bytes)).await?;
+    let done = offload(move || store::write(&store::save_of(&game), &bytes)).await?;
     // 게임에 따라 몇 초마다 세이브를 쓴다 — 같은 파일은 1분에 한 줄만.
     if done.action == "written" {
         if let Some(more) = crate::logging::every(&done.path, std::time::Duration::from_secs(60)) {
@@ -237,19 +243,19 @@ pub async fn save_write(request: Request<'_>) -> Result<store::Written> {
     Ok(done)
 }
 
-/// 메뉴 "세이브 가져오기": 고른 파일의 내용으로 옆 `.sav` 를 직접 덮어쓴다.
+/// 메뉴 "세이브 가져오기": 고른 파일의 내용으로 지금 세이브(옆 `.sav` 또는 표준 파일)를 직접 덮어쓴다.
 #[tauri::command]
 pub async fn save_import(game: String, source: String) -> Result<store::Written> {
     offload(move || {
         let bytes = std::fs::read(&source).map_err(|e| Error::File(format!("{source}: {e}")))?;
-        store::write(&store::beside_of(&game), &bytes)
+        store::write(&store::save_of(&game), &bytes)
     })
     .await
 }
 
 #[tauri::command]
-pub fn save_path(game: String) -> String {
-    store::beside_of(&game).to_string_lossy().into_owned()
+pub async fn save_path(game: String) -> Result<String> {
+    offload(move || Ok(store::save_of(&game).to_string_lossy().into_owned())).await
 }
 
 /* ── 상태 슬롯 1~9(앱 안쪽) ── */

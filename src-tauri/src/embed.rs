@@ -70,18 +70,23 @@ fn u32_at(bytes: &[u8], at: usize) -> u64 {
     u64::from(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]))
 }
 
-/// 목차(머리 16 + 항목 80×n, little endian — 규격 2.1)에서 "rom" 항목의 시작·끝. 그 자리가 WGRM 으로 시작해야 쓴다.
-fn find_by_toc(path: &Path) -> Option<Embedded> {
-    let file = File::open(path).ok()?;
-    let total = file.metadata().ok()?.len();
-    let mut reader = BufReader::new(file);
+/// 목차 항목 하나(규격 2.1): 파일 안 시작·끝, 푼 크기, 방식(0 그대로 · 1 zlib).
+struct TocEntry {
+    start: u64,
+    end: u64,
+    size: u64,
+    method: u8,
+}
+
+/// 목차(머리 16 + 항목 80×n, little endian — 규격 2.1)에서 이름이 `wanted` 인 항목. 목차가 없거나 이상하면 None.
+fn toc_entry(reader: &mut BufReader<File>, total: u64, wanted: &[u8]) -> Option<TocEntry> {
     let mut head = [0u8; 9];
     reader.read_exact(&mut head).ok()?;
     if &head[..4] != b"\0asm" || head[8] != 0 {
         return None;
     }
-    let (size, _) = read_leb(&mut reader).ok()?;
-    let (name_len, name_used) = read_leb(&mut reader).ok()?;
+    let (size, _) = read_leb(reader).ok()?;
+    let (name_len, name_used) = read_leb(reader).ok()?;
     if name_len != TOC_SECTION.len() as u64 || name_used + name_len > size {
         return None;
     }
@@ -106,19 +111,59 @@ fn find_by_toc(path: &Path) -> Option<Embedded> {
     for _ in 0..count {
         reader.read_exact(&mut entry).ok()?;
         let name_end = entry[..32].iter().position(|&b| b == 0).unwrap_or(32);
-        if &entry[..name_end] != b"rom" {
+        if &entry[..name_end] != wanted {
             continue;
         }
         let (start, end) = (u32_at(&entry, 32), u32_at(&entry, 36));
         if start >= end || end > total {
             return None;
         }
-        reader.seek(SeekFrom::Start(start)).ok()?;
-        let mut magic = [0u8; 4];
-        reader.read_exact(&mut magic).ok()?;
-        return (&magic == MAGIC).then(|| Embedded { file: path.to_path_buf(), offset: start, len: end - start });
+        return Some(TocEntry { start, end, size: u32_at(&entry, 40), method: entry[44] });
     }
     None
+}
+
+/// 목차의 "rom" 항목 자리. 그 자리가 WGRM 으로 시작해야 쓴다.
+fn find_by_toc(path: &Path) -> Option<Embedded> {
+    let file = File::open(path).ok()?;
+    let total = file.metadata().ok()?.len();
+    let mut reader = BufReader::new(file);
+    let TocEntry { start, end, .. } = toc_entry(&mut reader, total, b"rom")?;
+    reader.seek(SeekFrom::Start(start)).ok()?;
+    let mut magic = [0u8; 4];
+    reader.read_exact(&mut magic).ok()?;
+    (&magic == MAGIC).then(|| Embedded { file: path.to_path_buf(), offset: start, len: end - start })
+}
+
+/// 설명서 조각 상한 — JS `LIMITS.manifest` 와 같은 64KB.
+const MAX_MANIFEST: u64 = 64 * 1024;
+
+/// 목차가 있는 .wgba 의 설명서(JSON). 목차·설명서가 없거나 망가졌으면 None — 파일 전체를 읽지 않고 목차와 설명서 조각만 읽는다.
+/// 설명서 검사는 화면(`wgba-read.js`)이 하고, 여기는 표준 세이브 묶음(`store::group_of`)을 정하는 데만 쓴다.
+pub fn manifest(path: &Path) -> Option<serde_json::Value> {
+    let file = File::open(path).ok()?;
+    let total = file.metadata().ok()?.len();
+    let mut reader = BufReader::new(file);
+    let TocEntry { start, end, size, method } = toc_entry(&mut reader, total, b"manifest")?;
+    if size > MAX_MANIFEST || end - start > MAX_MANIFEST {
+        return None;
+    }
+    reader.seek(SeekFrom::Start(start)).ok()?;
+    let mut stored = vec![0u8; (end - start) as usize];
+    reader.read_exact(&mut stored).ok()?;
+    let text = match method {
+        METHOD_STORE => stored,
+        METHOD_ZLIB => {
+            let mut out = Vec::with_capacity(size as usize);
+            ZlibDecoder::new(&stored[..]).take(size + 1).read_to_end(&mut out).ok()?;
+            out
+        }
+        _ => return None,
+    };
+    if text.len() as u64 != size {
+        return None;
+    }
+    serde_json::from_slice(&text).ok()
 }
 
 /// wasm 의 구획 머리만 따라가 `webgba.rom` 구획(여럿이면 마지막)을 찾는다. wasm 이 아니거나 망가졌거나 없으면 None.

@@ -7,7 +7,7 @@
 //!   /<파일>                  빌드 폴더 안의 파일만(`..` 로 못 나감). HTML 에는 다리 스크립트 하나를 넣는다.
 //!   /__webgba__/<이름>       앱 내장 자산(다리·페이지 없는 빌드용 호스트 페이지)
 //!   /rom, /save              웹 빌드 서버(server.js)와 같은 호환 경로(폴더에 같은 이름 파일이 없을 때만).
-//!                            /save 는 연 파일 옆 `<이름>.sav`(`store`)를 읽고 쓴다.
+//!                            /save 는 연 파일 옆 `<이름>.sav` 또는 표준 세이브(`store::save_of`)를 읽고 쓴다.
 //!                            /rom 은 wasm 안에 묶인 롬(`embed`, 사용자 정의 구획 webgba.rom)이 있으면 그것이 먼저.
 //!
 //! 보안(2026-10-31 결정 101-3): 폴더 빌드는 그 폴더 아래 파일을 읽을 수 있다(그대로 둠). 대신
@@ -45,7 +45,7 @@ const HOST_ASSETS: [(&str, &str); 7] = [
 #[derive(Debug, Clone)]
 struct Mount {
     dir: PathBuf,
-    /// 연 파일 옆 `<이름>.sav`.
+    /// 이 빌드의 세이브: 연 파일 옆 `<이름>.sav` 또는 같은 폴더 표준 세이브(`store::save_of`).
     save: PathBuf,
     rom: Option<PathBuf>,
     /// wasm 안에 묶인 롬. 있으면 `rom` 대신 이것을 준다.
@@ -127,7 +127,7 @@ pub fn inspect(path: &str, rom_name: Option<&str>, allow_net: bool) -> Result<Bu
     let rom_guess = if embedded.is_some() { None } else { guess_rom(&wasm, rom_name) };
     let is_wgba = wasm.extension().map(|e| e.eq_ignore_ascii_case("wgba")).unwrap_or(false);
     let moved_from = if is_wgba { adopt_wasm_states(&dir, &base, &save_id) } else { None };
-    let save = store::beside_of(path);
+    let save = store::save_of(path);
 
     let rom_embedded = embedded.is_some();
     with_mounts(|mounts| {

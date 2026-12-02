@@ -973,10 +973,22 @@ async function rememberRecent(path) {
   await savePrefs({ recent: recent.slice(0, RECENT_MAX), lastDir: dirOf(path) });
 }
 
-async function openSave(path) {
-  const name = baseOf(await core.savePath(path));
+async function openSave(path, located = null) {
+  const where = located ?? (await core.saveLocate(path));
   const save = await core.saveRead(path);
-  return { save, name };
+  return { save, name: baseOf(where.path), notes: locateNotes(where), warn: Boolean(where.unused) };
+}
+
+function locateNotes(where) {
+  const to = baseOf(where.path);
+  const out = [];
+  if (where.moved) {
+    const { from, others } = where.moved;
+    out.push(t("status.saveMoved", { from: from.from, to, backup: from.to ?? from.from }));
+    if (others.length) out.push(t("status.saveMovedOthers", { count: others.length, names: others.map((item) => item.to ?? item.from).join(", ") }));
+  }
+  if (where.unused) out.push(t("status.saveUnused", { name: where.unused, to }));
+  return out;
 }
 
 const saveNote = (hadSave, name) => t(hadSave ? "status.saveLoaded" : "status.saveNone", { name });
@@ -1072,10 +1084,11 @@ function frameKey(event) {
   else onKeyUp(fake);
 }
 
-// ② 자체 JS(runtime script): 격리 틀에서 돈다. 세이브는 다른 게임처럼 연 파일 옆 <이름>.sav, 퀵슬롯은 빌드 저장 칸.
+// ② 자체 JS(runtime script): 격리 틀에서 돈다. 세이브는 다른 게임처럼 save_locate 가 정한 파일(옆 <이름>.sav 또는 표준 세이브), 퀵슬롯은 빌드 저장 칸.
 async function openScript(path, wgba, info, label, sha) {
+  const located = await core.saveLocate(path);
   const build = await core.webInspect(path, state.prefs.webRom || null, allowsNet(wgba));
-  const { save, name } = await openSave(path);
+  const { save, name, notes, warn } = await openSave(path, located);
   const input = resolveInput(wgba.manifest);
   state.screen = { ...screenOf(wgba.manifest), fill: Boolean(androidOf(wgba.manifest)) };
   showView("script");
@@ -1099,7 +1112,7 @@ async function openScript(path, wgba, info, label, sha) {
     onHostKey: frameKey,
   });
   await startHosted(host, { path, saveId: build.saveId, kind: "script", info, label, input, screen: state.screen, net: { manifest: wgba.manifest, build: wgba.build } });
-  status(join(label || baseOf(path), saveNote(hadSave, name)));
+  status(join(label || baseOf(path), saveNote(hadSave, name), ...notes), warn ? "warn" : "info");
   await noteOpen(sha);
   return true;
 }
@@ -1112,12 +1125,12 @@ async function openRom(path) {
   const sha = shaOf(rom);
   const module = await coreModule();
   const saveId = `gba/${stemOf(path)}`;
-  const { save, name } = await openSave(path);
+  const { save, name, notes, warn } = await openSave(path);
   const { host, hadSave } = await bootHost({ module, rom, save, log: hostLog });
   const system = systemKind(host.system, rom);
   const gb = system.system === "gb";
   await startHosted(host, { path, saveId, kind: "core", system, input: gb ? GB_LAYOUT : null, screen: gb ? GB_SCREEN : null });
-  status(join(baseOf(path), gb ? t(kindKey(system)) : "", saveNote(hadSave, name)));
+  status(join(baseOf(path), gb ? t(kindKey(system)) : "", saveNote(hadSave, name), ...notes), warn ? "warn" : "info");
   await noteOpen(sha);
   return true;
 }
@@ -1288,6 +1301,7 @@ async function openWasm(path, { preferPage = false, made = false } = {}) {
   const info = wgba ? gameInfo(wgba) : null;
   const label = info ? titleLine(info, i18n.lang()) : "";
   if (wgba?.manifest.runtime === "script") return openScript(path, wgba, info, label, sha);
+  const located = await core.saveLocate(path);
   const build = await core.webInspect(path, state.prefs.webRom || null, allowsNet(wgba));
   if (build.movedFrom) {
     const builds = { ...(state.prefs.webBuilds ?? {}) };
@@ -1319,11 +1333,11 @@ async function openWasm(path, { preferPage = false, made = false } = {}) {
       return false;
     }
     if (rom) await core.webSetRom(build.key, rom);
-    const { save, name } = await openSave(path);
+    const { save, name, notes, warn } = await openSave(path, located);
     const screen = wgba ? screenOf(wgba.manifest) : null;
     const { host, hadSave } = await bootHost({ module, rom: romEmbedded ? embedded.rom : rom ? await loadRomBytes(rom) : null, save, log: hostLog, screen });
     await startHosted(host, { path, saveId: build.saveId, kind: "web", build, rom, romEmbedded, info, label, input: wgba ? resolveInput(wgba.manifest) : null, screen, net: { manifest: wgba?.manifest ?? null, build: wgba ? wgba.build : report.canNet ? await sha256Hex(bytes) : "" } });
-    status(join(label || baseOf(path), romNote(rom), saveNote(hadSave, name)));
+    status(join(label || baseOf(path), romNote(rom), saveNote(hadSave, name), ...notes), warn ? "warn" : "info");
     await noteOpen(sha);
     return true;
   }
@@ -2036,7 +2050,7 @@ async function exportSave(target) {
     status(t("status.noSaveYet"), "warn");
     return;
   }
-  const path = typeof target === "string" ? target : await core.pickSave({ title: t("pick.exportSave"), defaultName: `${stemOf(state.game.path)}.sav`, defaultExt: "sav", filters: ["sav"], filterName: t("pick.saveFilter"), start: dirOf(state.game.path) });
+  const path = typeof target === "string" ? target : await core.pickSave({ title: t("pick.exportSave"), defaultName: baseOf(await core.savePath(state.game.path)), defaultExt: "sav", filters: ["sav"], filterName: t("pick.saveFilter"), start: dirOf(state.game.path) });
   if (!path) return;
   await core.fileWriteBytes(path, bytes);
   status(t("status.saveExported", { name: baseOf(path) }));
