@@ -18,6 +18,7 @@ import { DIR_MODES, DIRS, VirtualPad, hapticKind } from "./pad.js";
 import { PadEditor, PAD_PLACEMENTS, hasLayout, normalizeLayout } from "./pad-editor.js";
 import { guardBounce, needsBounceGuard } from "./bounce.js";
 import { extractRom, ZIP_MAX, zipEntries, zipFile, zipGames, zipReadAsync, ZipError } from "./core/zip.js";
+import { zipMake } from "./zip-make.js";
 import { openCountLoader, shownNames, whyText, zipPicker } from "./app/zip-pick.js";
 import { Skin } from "./skin.js";
 import * as cartArt from "./cart.js";
@@ -3791,14 +3792,16 @@ function group(title, ...children) {
   return node;
 }
 
-function item({ name, meta, current = false, onOpen, actions = [], key = "" }) {
+function item({ name, meta, current = false, onOpen, actions = [], key = "", title = "" }) {
   const li = make("li", `item${current ? " is-current" : ""}`);
   if (key) li.dataset.key = key;
-  const main = make("button", "item__main");
-  main.type = "button";
+  const main = make(onOpen ? "button" : "div", "item__main");
+  if (onOpen) {
+    main.type = "button";
+    main.addEventListener("click", onOpen);
+  }
+  if (title) main.title = title;
   main.append(make("span", "item__name", name), make("span", "item__meta", meta));
-  if (onOpen) main.addEventListener("click", onOpen);
-  else main.disabled = true;
   const side = make("div", "item__actions");
   side.append(...actions);
   li.append(main, side);
@@ -4333,7 +4336,16 @@ async function leaveRow(key) {
 
 function downloadSave(fileName, bytes) {
   if (!/\.sav$/i.test(fileName)) throw new Error("save only");
-  const url = URL.createObjectURL(new Blob([bytes], { type: "application/octet-stream" }));
+  saveToDisk(fileName, bytes, "application/octet-stream");
+}
+
+function downloadSaveZip(fileName, files) {
+  if (!/\.zip$/i.test(fileName) || !files.every((file) => /\.sav$/i.test(file.name))) throw new Error("save only");
+  saveToDisk(fileName, zipMake(files), "application/zip");
+}
+
+function saveToDisk(fileName, bytes, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = fileName;
@@ -4346,16 +4358,62 @@ function downloadSave(fileName, bytes) {
 
 const isCurrentSave = (id) => Boolean(state.game) && state.game.saveId === id;
 
-async function exportSave(id, name) {
+async function currentSaveBytes(id) {
   let bytes = null;
   if (isCurrentSave(id) && player.host) bytes = player.host.saveData();
   if (!bytes || !bytes.length) bytes = await store.saveBytes(id).catch(() => null);
-  if (!bytes || !bytes.length) {
+  return bytes?.length ? bytes : null;
+}
+
+async function exportSave(id, name) {
+  const bytes = await currentSaveBytes(id);
+  if (!bytes) {
     toast(t("status.noSaveYet"), "warn");
     return;
   }
   downloadSave(saveFile(name), bytes);
   toast(t("status.saveExported", { name: saveFile(name) }));
+}
+
+const saveNameOf = (save) => (isCurrentSave(save.id) ? state.game.name : save.game || save.id);
+const zipSafeName = (name) => name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^[.\s]+/, "") || "save.sav";
+const dayStamp = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+function uniqueFileName(name, used) {
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  let out = name;
+  for (let n = 2; used.has(out.toLowerCase()); n++) out = `${stem} (${n})${ext}`;
+  used.add(out.toLowerCase());
+  return out;
+}
+
+async function exportAllSaves(saves) {
+  const used = new Set();
+  const files = [];
+  for (const save of saves) {
+    const bytes = await currentSaveBytes(save.id);
+    if (bytes) files.push({ name: uniqueFileName(zipSafeName(saveFile(saveNameOf(save))), used), data: bytes, time: save.saved });
+  }
+  if (!files.length) {
+    toast(t("status.noSaveYet"), "warn");
+    return;
+  }
+  const fileName = `webGBA-saves-${dayStamp()}.zip`;
+  try {
+    downloadSaveZip(fileName, files);
+  } catch (error) {
+    toast(reason(error), "error");
+    return;
+  }
+  toast(t("status.saveExported", { name: fileName }));
+}
+
+function savedGames(roms) {
+  const games = new Map();
+  for (const rom of [...roms].sort(byOpened)) if (!games.has(saveIdOf(rom))) games.set(saveIdOf(rom), rom);
+  return games;
 }
 
 async function importSave(id, name) {
@@ -4404,6 +4462,7 @@ async function renderSaves() {
   } catch {
     failed = true;
   }
+  const games = savedGames(failed ? [] : await store.list(store.KIND_ROM).catch(() => []));
   if (state.sheet !== "saves") return;
   const children = [];
   // 라이브러리의 "세이브"로 열면 그 게임만(실행 중이 아니어도 내보내기·불러오기)
@@ -4428,21 +4487,26 @@ async function renderSaves() {
       button({ label: t("web.save.export"), icon: "download", action: "export-current", onClick: () => exportSave(id, name) }),
       button({ label: t("web.save.import"), icon: "upload", action: "import-current", onClick: () => importSave(id, name) }),
     );
-    children.push(group(t("web.save.currentGame", { name }), row));
+    const rom = games.get(id);
+    children.push(group(t("web.save.currentGame", { name: rom ? displayName(rom) : state.game.title || name }), row));
   }
   const list = make("ul", "list");
   list.dataset.kind = store.KIND_SAVE;
   for (const save of saves) {
-    const name = isCurrentSave(save.id) ? state.game.name : save.game || save.id;
+    const name = saveNameOf(save);
+    const file = saveFile(name);
+    const rom = games.get(save.id) ?? null;
+    const shown = rom ? displayName(rom) : file;
     list.append(
       item({
         key: save.key,
-        name: saveFile(name),
+        name: shown,
+        title: shown === file ? file : `${shown}\n${file}`,
         meta: join(fmtSize(save.size), fmtTime(save.saved), isCurrentSave(save.id) ? t("web.lib.current") : ""),
         current: isCurrentSave(save.id),
         actions: [
-          button({ kind: "tool", icon: "download", title: t("web.save.export"), action: "export", onClick: () => exportSave(save.id, name) }),
-          button({ kind: "tool", icon: "upload", title: t("web.save.import"), action: "import", onClick: () => importSave(save.id, name) }),
+          button({ kind: "tool", icon: "play", title: t("web.save.run"), action: "run", disabled: !rom, onClick: () => rom && openFromLibrary(rom) }),
+          button({ kind: "tool", icon: "download", title: t("web.save.download"), action: "export", onClick: () => exportSave(save.id, name) }),
           button({ kind: "tool", icon: "trash", title: t("web.delete"), action: "delete", onClick: () => deleteSave(save, name) }),
         ],
       }),
@@ -4451,8 +4515,10 @@ async function renderSaves() {
   const total = saves.reduce((sum, save) => sum + (save.size ?? 0), 0);
   const line = await storageLine();
   if (state.sheet !== "saves") return;
+  const zipRow = make("div", "start__actions");
+  zipRow.append(button({ label: t("web.save.zip"), icon: "download", action: "export-all", disabled: !saves.length, onClick: () => exportAllSaves(saves) }));
   children.push(
-    group(t("web.save.files"), saves.length ? list : make("p", "empty", failed ? t("web.noStore") : t("web.save.empty"))),
+    group(t("web.save.files"), saves.length ? list : make("p", "empty", failed ? t("web.noStore") : t("web.save.empty")), only ? null : zipRow),
     group("", make("p", "note", join(t("web.save.usage", { count: saves.length, size: fmtSize(total) }), line)), make("p", "note note--warn", t("web.storageNote"))),
   );
   el.sheetBody.replaceChildren(...children);

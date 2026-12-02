@@ -280,5 +280,8 @@
   "web.wapk.turnLandscapeText": "このゲームは横画面でのみ動作します。画面の回転ロックを使用中の場合は解除してください。",
   "web.wapk.turnPortraitText": "このゲームは縦画面でのみ動作します。画面の回転ロックを使用中の場合は解除してください。",
   "web.wapk.lock": "全画面で固定",
-  "web.wapk.keysNeeded": "このゲームにはキーボードまたはゲームパッドが必要です"
+  "web.wapk.keysNeeded": "このゲームにはキーボードまたはゲームパッドが必要です",
+  "web.save.run": "起動",
+  "web.save.download": "ダウンロード",
+  "web.save.zip": "すべてダウンロード(.zip)"
 }

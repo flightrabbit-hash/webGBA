@@ -280,5 +280,8 @@
   "web.wapk.turnLandscapeText": "This game runs only in landscape. If rotation lock is on, turn it off.",
   "web.wapk.turnPortraitText": "This game runs only in portrait. If rotation lock is on, turn it off.",
   "web.wapk.lock": "Lock in full screen",
-  "web.wapk.keysNeeded": "This game needs a keyboard or a gamepad"
+  "web.wapk.keysNeeded": "This game needs a keyboard or a gamepad",
+  "web.save.run": "Play",
+  "web.save.download": "Download",
+  "web.save.zip": "Download all (.zip)"
 }
