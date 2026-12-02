@@ -1401,6 +1401,7 @@ body[data-layout="landscape"][data-tools="inline"] #btnPause {
   cursor: pointer;
 }
 
+div.item__main,
 .item__main:disabled {
   cursor: default;
 }
@@ -1432,6 +1433,10 @@ body[data-layout="landscape"][data-tools="inline"] #btnPause {
   flex: none;
   align-items: center;
   gap: calc(var(--px) * 3);
+}
+
+.group > .list + .start__actions {
+  margin-top: var(--gap-3);
 }
 
 .empty {
