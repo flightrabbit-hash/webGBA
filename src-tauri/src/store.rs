@@ -6,7 +6,7 @@
 //!
 //! 세이브는 그 `.sav` 파일 자체를 열어 직접 덮어쓴다(`files::write_in_place`). 백업·옛 판 세이브 옮기기·비교는 없다
 //! (사용자 2026-10-27 "자동저장 기능은 같은 경로의 sav파일을 직접수정하는걸로 … 백업과 비교 등의 기능은 필요없어").
-//! 예외는 표준 세이브가 없을 때 한 번뿐 — 처음 연 파일 옆 세이브(없으면 같은 폴더 같은 묶음의 가장 최근 옛 세이브)를 표준 파일로 복사한다(원본은 그대로).
+//! 예외는 표준 세이브가 없을 때 한 번뿐 — 같은 폴더 같은 묶음의 옛 세이브 하나(`adopt` 순서)를 표준 파일로 복사한다(원본은 그대로).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -186,11 +186,19 @@ pub fn group_of_manifest(manifest: &serde_json::Value) -> Option<String> {
 
 /// 연 파일 → 표준 세이브 묶음. 목차·설명서가 있는 .wgba(.wasm 으로 이름을 바꾼 것 포함)만, 그 밖은 None(옆 `.sav` 그대로).
 pub fn group_of(game: &Path) -> Option<String> {
+    membership(game).map(|(group, _)| group)
+}
+
+/// 연 파일 → (표준 세이브 묶음, 묶음 주인인지). 주인 = 게임 id 가 묶음 id 와 같은 게임(래피드), 아니면 함께 쓰는 게임(그랜드 아케이드).
+fn membership(game: &Path) -> Option<(String, bool)> {
     let ext = game.extension()?.to_str()?.to_ascii_lowercase();
     if ext != "wgba" && ext != "wasm" {
         return None;
     }
-    group_of_manifest(&crate::embed::manifest(game)?)
+    let manifest = crate::embed::manifest(game)?;
+    let group = group_of_manifest(&manifest)?;
+    let owner = manifest.get("id").and_then(|id| id.as_str()) == Some(group.as_str());
+    Some((group, owner))
 }
 
 /// 묶음 → 표준 세이브 파일 이름 = 묶음 id 그대로 `<묶음 id>.sav`(사용자 2026-12-02, 래피드 = `com.flightrabbit.rapid.sav`).
@@ -245,11 +253,15 @@ pub struct Located {
 struct Old {
     path: PathBuf,
     modified: SystemTime,
+    /// 지금 연 파일 옆 세이브.
     own: bool,
+    /// 묶음 주인(래피드) 게임의 세이브.
+    owner: bool,
 }
 
 /// 같은 폴더의 같은 묶음 게임(.wgba·.wasm) 옆 `<이름>.sav` 중 내용이 있는 것. 연 파일 자기 것은 폴더를 못 읽어도 넣는다.
-fn old_saves(dir: &Path, game: &Path, group: &str, target: &Path) -> Vec<Old> {
+/// `own_owner` = 지금 연 파일이 묶음 주인인지.
+fn old_saves(dir: &Path, game: &Path, group: &str, own_owner: bool, target: &Path) -> Vec<Old> {
     let mut games = vec![game.to_path_buf()];
     if let Ok(entries) = std::fs::read_dir(dir) {
         games.extend(entries.flatten().map(|e| e.path()).filter(|p| {
@@ -269,19 +281,34 @@ fn old_saves(dir: &Path, game: &Path, group: &str, target: &Path) -> Vec<Old> {
             continue;
         }
         // 다른 게임은 세이브가 있을 때만 설명서를 읽는다(목차·설명서 조각만).
-        if !own && group_of(&path).as_deref() != Some(group) {
-            continue;
-        }
-        out.push(Old { path: sav, modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), own });
+        let owner = if own {
+            own_owner
+        } else {
+            match membership(&path) {
+                Some((g, owner)) if g == group => owner,
+                _ => continue,
+            }
+        };
+        out.push(Old { path: sav, modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), own, owner });
     }
     out
 }
 
-/// 표준 파일을 만들 옛 세이브: 지금 연 파일 옆 세이브(사용자 2026-12-02 "처음으로 열었던 파일로 표준 생성"), 없으면 같은 묶음 다른 게임의
-/// 옛 세이브 중 가장 최근 것. 그 내용을 표준 파일에 쓰고 옛 세이브는 이름도 내용도 그대로 둔다.
-/// 표준 파일을 쓰지 못하면 오류(만들다 만 표준 파일은 지움).
-fn adopt(found: &[Old], target: &Path) -> Result<String> {
-    let pick = found.iter().find(|o| o.own).or_else(|| found.iter().max_by_key(|o| o.modified)).ok_or_else(|| Error::File(crate::i18n::tr("rs.emptySave")))?;
+/// 표준 파일을 만들 옛 세이브(사용자 2026-12-02):
+///   - 래피드(묶음 주인)를 열 때: 그 파일 옆 세이브("처음으로 열었던 파일로 표준 생성") → 없으면 다른 래피드 세이브 중 가장 최근 것
+///     → 그것도 없으면 함께 쓰는 게임(아케이드) 세이브 중 가장 최근 것.
+///   - 그랜드 아케이드(함께 쓰는 게임)를 먼저 열 때: 래피드 세이브 중 가장 최근 것("가장 최근에 저장한 세이브파일을 표준으로")
+///     → 래피드 세이브가 없을 때만 아케이드 자기 옆 세이브 → 다른 아케이드 세이브 중 가장 최근 것.
+///
+/// 그 내용을 표준 파일에 쓰고 옛 세이브는 이름도 내용도 그대로 둔다. 표준 파일을 쓰지 못하면 오류(만들다 만 표준 파일은 지움).
+fn adopt(found: &[Old], target: &Path, own_owner: bool) -> Result<String> {
+    let newest = |keep: fn(&Old) -> bool| found.iter().filter(|o| keep(o)).max_by_key(|o| o.modified);
+    let own = || found.iter().find(|o| o.own);
+    let pick = (if own_owner { own() } else { None })
+        .or_else(|| newest(|o| o.owner && !o.own))
+        .or_else(own)
+        .or_else(|| newest(|_| true))
+        .ok_or_else(|| Error::File(crate::i18n::tr("rs.emptySave")))?;
     let bytes = read(&pick.path)?;
     if bytes.is_empty() {
         return Err(Error::File(crate::i18n::tr("rs.emptySave")));
@@ -296,14 +323,14 @@ fn adopt(found: &[Old], target: &Path) -> Result<String> {
 
 /// 열 때 세이브 자리를 정한다. 표준 세이브 묶음이 있는 게임(`group_of`)은 같은 폴더의 `<묶음 id>.sav`:
 ///   - 표준 파일이 있으면 그것만(옆 `<이름>.sav` 가 있어도 읽지 않음, 알림 없음).
-///   - 없으면 지금 연 파일 옆 세이브, 그것도 없으면 같은 폴더 같은 묶음의 옛 세이브 중 가장 최근 것을 표준 파일로 복사(`copied`, 원본은 그대로).
+///   - 없으면 같은 폴더 같은 묶음의 옛 세이브 하나를 표준 파일로 복사(`copied`, 원본은 그대로, 고르는 순서는 `adopt`).
 ///   - 옛 세이브도 없으면 표준 파일(첫 저장 때 생김).
 ///
 /// 묶음이 없으면 지금처럼 옆 `<이름>.sav`. 복사에 실패하면 이번에는 옆 `<이름>.sav` 를 쓰고 다음에 열 때 다시 해 본다.
 pub fn locate(game: &str) -> Located {
     let game_path = Path::new(game);
     let beside = beside_of(game);
-    let Some(group) = group_of(game_path) else {
+    let Some((group, own_owner)) = membership(game_path) else {
         bind(game, &beside);
         return Located { path: beside.to_string_lossy().into_owned(), group: None, copied: None };
     };
@@ -314,12 +341,12 @@ pub fn locate(game: &str) -> Located {
         bind(game, &target);
         return out;
     }
-    let found = old_saves(&dir, game_path, out.group.as_deref().unwrap_or_default(), &target);
+    let found = old_saves(&dir, game_path, out.group.as_deref().unwrap_or_default(), own_owner, &target);
     if found.is_empty() {
         bind(game, &target);
         return out;
     }
-    match adopt(&found, &target) {
+    match adopt(&found, &target, own_owner) {
         Ok(from) => {
             crate::logging::write("INFO", &format!("[세이브] 표준 세이브로 복사 {from} → {} (후보 {}개, 원본 그대로)", name_of(&target), found.len()));
             bind(game, &target);
@@ -660,6 +687,60 @@ mod tests {
         let arcade = put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
         let found = locate(&game(&arcade));
         assert_eq!((found.path, found.copied), (game(&dir.join("com.flightrabbit.rapid.sav")), None));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn arcade_opened_first_takes_the_newest_rapid_save() {
+        // 옛것 0: 표준 없이 새로(첫 저장 때 생김)
+        let dir = fresh("webgba-std-arcade0");
+        put(&dir, "firered.wgba", &wgba(RAPID, false));
+        let arcade = put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
+        let none = locate(&game(&arcade));
+        assert_eq!((none.path, none.copied), (game(&dir.join("com.flightrabbit.rapid.sav")), None));
+        assert_eq!(files_in(&dir), ["firered.wgba", "grand-arcade.wgba"], "옛 세이브가 없으면 표준 없이 새로");
+        std::fs::remove_dir_all(&dir).ok();
+
+        // 옛것 1: 그 래피드 세이브
+        let dir = fresh("webgba-std-arcade1");
+        put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "firered.sav", b"rapid");
+        let arcade = put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
+        assert_eq!(locate(&game(&arcade)).copied.as_deref(), Some("firered.sav"));
+        assert_eq!(std::fs::read(dir.join("com.flightrabbit.rapid.sav")).unwrap(), b"rapid");
+        std::fs::remove_dir_all(&dir).ok();
+
+        // 옛것 2 이상: 래피드 세이브 중 가장 최근 것(아케이드 자기 옆 세이브가 더 새것이어도 래피드 것)
+        let dir = fresh("webgba-std-arcade2");
+        put(&dir, "firered.wgba", &wgba(RAPID, false));
+        put(&dir, "pokemon-rapid-v.2.1.0.wgba", &wgba(RAPID_NEW, true));
+        age(&put(&dir, "firered.sav", b"older"), 3600);
+        age(&put(&dir, "pokemon-rapid-v.2.1.0.sav", b"newer"), 600);
+        let arcade = put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
+        age(&put(&dir, "grand-arcade.sav", b"arcade-only"), 60);
+        assert_eq!(locate(&game(&arcade)).copied.as_deref(), Some("pokemon-rapid-v.2.1.0.sav"));
+        assert_eq!(std::fs::read(dir.join("com.flightrabbit.rapid.sav")).unwrap(), b"newer");
+        assert_eq!(files_in(&dir).len(), 7, "원본 그대로");
+        std::fs::remove_dir_all(&dir).ok();
+
+        // 래피드 세이브가 없고 아케이드 자기 옆 세이브만: 그것
+        let dir = fresh("webgba-std-arcade3");
+        put(&dir, "firered.wgba", &wgba(RAPID, false));
+        let arcade = put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
+        put(&dir, "grand-arcade.sav", b"arcade-only");
+        assert_eq!(locate(&game(&arcade)).copied.as_deref(), Some("grand-arcade.sav"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rapid_without_own_save_prefers_rapid_saves_over_arcade_ones() {
+        let dir = fresh("webgba-std-rapid-arcade");
+        let opened = put(&dir, "pokemon-rapid-v.2.2.0.wgba", &wgba(RAPID_NEW, true));
+        put(&dir, "firered.wgba", &wgba(RAPID, false));
+        age(&put(&dir, "firered.sav", b"rapid"), 3600);
+        put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
+        age(&put(&dir, "grand-arcade.sav", b"arcade-only"), 60);
+        assert_eq!(locate(&game(&opened)).copied.as_deref(), Some("firered.sav"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
