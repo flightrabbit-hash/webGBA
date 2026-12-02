@@ -249,10 +249,30 @@ pub struct Located {
     pub copied: Option<String>,
 }
 
+/// 최근 연 파일(설정 `recent`, 앞이 마지막에 실행한 것). 「가장 마지막에 실행한 래피드」를 고를 때 쓴다(사용자 2026-12-02).
+#[cfg(not(test))]
+fn recent_games() -> Vec<String> {
+    let prefs = crate::config::prefs();
+    let list = prefs.get("recent").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+    list.iter().filter_map(|p| p.as_str()).map(bound_key).collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_RECENT: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn recent_games() -> Vec<String> {
+    TEST_RECENT.with(|r| r.borrow().iter().map(|p| bound_key(p)).collect())
+}
+
 /// 같은 폴더에서 표준으로 복사할 후보 세이브.
 struct Old {
     path: PathBuf,
     modified: SystemTime,
+    /// 그 게임 파일이 최근 연 파일 목록의 몇 번째인지(0 = 마지막에 실행). 목록에 없으면 None.
+    recent: Option<usize>,
     /// 지금 연 파일 옆 세이브.
     own: bool,
     /// 묶음 주인(래피드) 게임의 세이브.
@@ -269,6 +289,7 @@ fn old_saves(dir: &Path, game: &Path, group: &str, own_owner: bool, target: &Pat
             (ext == "wgba" || ext == "wasm") && !same_path(p, game) && p.is_file()
         }));
     }
+    let recent = recent_games();
     let mut out: Vec<Old> = Vec::new();
     for path in games {
         let own = same_path(&path, game);
@@ -289,9 +310,21 @@ fn old_saves(dir: &Path, game: &Path, group: &str, own_owner: bool, target: &Pat
                 _ => continue,
             }
         };
-        out.push(Old { path: sav, modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), own, owner });
+        let rank = recent.iter().position(|r| *r == bound_key(&path.to_string_lossy()));
+        out.push(Old { path: sav, modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH), recent: rank, own, owner });
     }
     out
+}
+
+/// 두 후보 중 나중에 실행한 쪽이 크다: 최근 연 파일 목록에 있으면 앞쪽이 나중, 목록에 있는 것이 없는 것보다 나중,
+/// 둘 다 목록에 없으면(목록을 지웠거나 이 앱으로 연 적 없음) 세이브 파일 시각.
+fn later(a: &Old, b: &Old) -> std::cmp::Ordering {
+    match (a.recent, b.recent) {
+        (Some(x), Some(y)) => y.cmp(&x),
+        (Some(_), None) => std::cmp::Ordering::Greater,
+        (None, Some(_)) => std::cmp::Ordering::Less,
+        (None, None) => a.modified.cmp(&b.modified),
+    }
 }
 
 /// 표준 파일을 만들 옛 세이브(사용자 2026-12-02):
@@ -299,10 +332,11 @@ fn old_saves(dir: &Path, game: &Path, group: &str, own_owner: bool, target: &Pat
 ///     → 그것도 없으면 함께 쓰는 게임(아케이드) 세이브 중 가장 최근 것.
 ///   - 그랜드 아케이드(함께 쓰는 게임)를 먼저 열 때: 래피드 세이브 중 가장 최근 것("가장 최근에 저장한 세이브파일을 표준으로")
 ///     → 래피드 세이브가 없을 때만 아케이드 자기 옆 세이브 → 다른 아케이드 세이브 중 가장 최근 것.
+///   - 「가장 최근」 = 마지막에 실행한 것("가장 마지막에 실행한 래피드버전을 기준으로", 사용자 2026-12-02 0.14.1): `later`.
 ///
 /// 그 내용을 표준 파일에 쓰고 옛 세이브는 이름도 내용도 그대로 둔다. 표준 파일을 쓰지 못하면 오류(만들다 만 표준 파일은 지움).
 fn adopt(found: &[Old], target: &Path, own_owner: bool) -> Result<String> {
-    let newest = |keep: fn(&Old) -> bool| found.iter().filter(|o| keep(o)).max_by_key(|o| o.modified);
+    let newest = |keep: fn(&Old) -> bool| found.iter().filter(|o| keep(o)).max_by(|a, b| later(a, b));
     let own = || found.iter().find(|o| o.own);
     let pick = (if own_owner { own() } else { None })
         .or_else(|| newest(|o| o.owner && !o.own))
@@ -741,6 +775,45 @@ mod tests {
         put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
         age(&put(&dir, "grand-arcade.sav", b"arcade-only"), 60);
         assert_eq!(locate(&game(&opened)).copied.as_deref(), Some("firered.sav"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn last_run_rapid_wins_over_the_newer_save_file() {
+        let set = |list: Vec<String>| TEST_RECENT.with(|r| *r.borrow_mut() = list);
+        // 옛 래피드(firered.wgba)를 나중에 실행했지만 세이브 파일 시각은 새 래피드 것이 더 새것
+        let dir = fresh("webgba-std-lastrun");
+        let old_rapid = put(&dir, "firered.wgba", &wgba(RAPID, false));
+        let new_rapid = put(&dir, "pokemon-rapid-v.2.1.0.wgba", &wgba(RAPID_NEW, true));
+        age(&put(&dir, "firered.sav", b"last-run"), 3600);
+        age(&put(&dir, "pokemon-rapid-v.2.1.0.sav", b"newer-file"), 60);
+        let arcade = put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
+        set(vec![game(&old_rapid).replace('\\', "/").to_uppercase(), game(&new_rapid)]);
+        assert_eq!(locate(&game(&arcade)).copied.as_deref(), Some("firered.sav"), "마지막에 실행한 래피드(경로 대소문자 · 빗금 달라도)");
+        assert_eq!(std::fs::read(dir.join("com.flightrabbit.rapid.sav")).unwrap(), b"last-run");
+        assert_eq!(files_in(&dir).len(), 6, "원본 그대로");
+        std::fs::remove_dir_all(&dir).ok();
+
+        // 목록에 있는 래피드가 목록에 없는 래피드보다 먼저 · 연 파일 옆 세이브가 없는 래피드도 같은 기준
+        let dir = fresh("webgba-std-lastrun2");
+        let opened = put(&dir, "rapid-new.wgba", &wgba(RAPID_NEW, true));
+        let a = put(&dir, "a.wgba", &wgba(RAPID, false));
+        put(&dir, "b.wgba", &wgba(RAPID, false));
+        age(&put(&dir, "a.sav", b"in-list"), 3600);
+        age(&put(&dir, "b.sav", b"not-in-list"), 60);
+        set(vec![game(&a)]);
+        assert_eq!(locate(&game(&opened)).copied.as_deref(), Some("a.sav"));
+        std::fs::remove_dir_all(&dir).ok();
+
+        // 목록을 지웠으면 세이브 파일 시각(0.14.0 과 같음)
+        let dir = fresh("webgba-std-lastrun3");
+        put(&dir, "a.wgba", &wgba(RAPID, false));
+        put(&dir, "b.wgba", &wgba(RAPID, false));
+        age(&put(&dir, "a.sav", b"older"), 3600);
+        age(&put(&dir, "b.sav", b"newer"), 60);
+        let arcade = put(&dir, "grand-arcade.wgba", &wgba(ARCADE, true));
+        set(Vec::new());
+        assert_eq!(locate(&game(&arcade)).copied.as_deref(), Some("b.sav"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
