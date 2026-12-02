@@ -215,7 +215,7 @@ pub async fn pick_folder<R: Runtime>(webview: WebviewWindow<R>, options: Option<
 
 /* ── 세이브(연 파일 옆 `<이름>.sav` 또는 같은 폴더 표준 세이브, 그 파일을 직접 덮어씀) ── */
 
-/// 열 때 세이브 자리를 정한다(표준 세이브 묶음이면 같은 폴더 표준 파일, 처음이면 옛 세이브를 옮김). 이후 읽기·쓰기는 그 자리로.
+/// 열 때 세이브 자리를 정한다(표준 세이브 묶음이면 같은 폴더 표준 파일, 처음이면 옛 세이브를 복사). 이후 읽기·쓰기는 그 자리로.
 #[tauri::command]
 pub async fn save_locate(game: String) -> Result<store::Located> {
     offload(move || Ok(store::locate(&game))).await
