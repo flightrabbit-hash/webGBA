@@ -216,6 +216,7 @@ pub fn run() {
             bridge::commands::pick_file,
             bridge::commands::pick_save,
             bridge::commands::pick_folder,
+            bridge::commands::save_locate,
             bridge::commands::save_read,
             bridge::commands::save_write,
             bridge::commands::save_import,

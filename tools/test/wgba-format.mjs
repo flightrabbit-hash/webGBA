@@ -361,6 +361,9 @@ ok(pickText(manifestA.name, "ko") === "헬로 웹 API" && pickText(manifestA.nam
   ok(other.errors.length === 0 && other.warnings.some((w) => w.includes("en·ko·ja") && w.includes("fr")), "검사: en·ko·ja 칸이 없으면 경고(그 밖의 언어 칸을 씀)", other.warnings.join(" / "));
   const bad = [check({ name: undefined }), check({ name: {} }), check({ name: ["x"] }), check({ name: { en: 3 } })];
   ok(bad.every((r) => r.errors.length === 1), "검사: 이름 없음·빈 객체·배열·글이 아닌 칸 = 오류", bad.map((r) => r.errors[0]).join(" / "));
+  const groupOk = check({ save: { kind: "flash", group: "com.flightrabbit.rapid" } });
+  const groupBad = [check({ save: { group: "../x" } }), check({ save: { group: 5 } }), check({ save: { group: `a.${"b".repeat(63)}` } })];
+  ok(groupOk.errors.length === 0 && groupOk.warnings.length === 0 && groupBad.every((r) => r.errors.length === 0 && r.warnings.length === 1 && r.warnings[0].includes("save.group")), "검사: save.group = 게임 id 규칙(밖이면 경고만, 표준 세이브 없이 열림)", groupBad.map((r) => r.warnings.join(" ")).join(" / "));
   const { slotNames, slotTexts } = await import("../../src-bundle/src/js/app/player.js");
   const { resolveInput: resolve } = await import("../../src-bundle/src/js/core/wgba-format.js");
   const ps1Input = { preset: "none", buttons: [
