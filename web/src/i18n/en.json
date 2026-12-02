@@ -39,6 +39,8 @@
   "web.lib.deleteText": "{name} will be removed from this browser, along with its quick slots. Its save stays.",
   "web.save.files": "Save files",
   "web.save.empty": "No saves yet.",
+  "web.save.shared": "Shared by {names}",
+  "web.save.unused": "Old save, not in use",
   "web.save.usage": "{count} saves · {size}",
   "web.save.currentGame": "Current game · {name}",
   "web.save.export": "Export (.sav)",

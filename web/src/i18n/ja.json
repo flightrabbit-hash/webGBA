@@ -39,6 +39,8 @@
   "web.lib.deleteText": "{name} をこのブラウザから削除します。クイックスロットも一緒に消え、セーブはそのまま残ります。",
   "web.save.files": "セーブファイル",
   "web.save.empty": "まだセーブがありません。",
+  "web.save.shared": "{names} で共有",
+  "web.save.unused": "使っていない古いセーブ",
   "web.save.usage": "セーブ {count} 個 · {size}",
   "web.save.currentGame": "現在のゲーム · {name}",
   "web.save.export": "エクスポート(.sav)",

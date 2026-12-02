@@ -2,7 +2,7 @@ import { context } from "./bridge.js";
 import { bootHost, inspectModule, readEmbeddedRom, readRomPayload } from "./core/web-host.js";
 import { compileCode, gameInfo, pickText, problemText, readWgba, screenOf, supportProblem, wgbaErrorText } from "./core/wgba-read.js";
 import { bootScript } from "./core/script-host.js";
-import { androidOf, MOBILE_ROLES, nameOrder, resolveInput, romHeader, sha256Hex, updateAction, wasmSections } from "./core/wgba-format.js";
+import { androidOf, ID_RE, MOBILE_ROLES, nameOrder, resolveInput, romHeader, sha256Hex, updateAction, wasmSections } from "./core/wgba-format.js";
 import { KEYPAD_GAP, SIZES as PX_SIZES } from "./pixel-ui.js";
 import { defaultNick, NetWindow, noticeLevel, noticeText, purposeName } from "./app/net-window.js";
 import { BOARD_TEXTS, BoardPanel } from "./app/board-panel.js";
@@ -2277,6 +2277,15 @@ async function keepRom(name, bytes, { id = "", added = 0, sha1 = "", file = name
 // ── 설명서가 있는 .wgba(규격 1): 게임 id 로 묶기 ──
 // 세이브·퀵슬롯을 묶는 id: 설명서가 있는 .wgba 는 게임 id(버전이 바뀌어도 같음), 그 밖(.gba·.wasm·옛 .wgba)은 보관 id.
 const saveIdOf = (meta) => meta?.gameId || meta?.id || "";
+// 묶음 세이브(설명서 save.group, exe store.rs 와 같은 규칙): 같은 묶음 게임(래피드 · 그랜드 아케이드)은 세이브 칸 save:<묶음 id> 하나를 함께 읽고 씀.
+// 래피드는 게임 id 가 묶음 id 라 지금 세이브 칸 그대로. 퀵슬롯 · RS 는 게임마다(saveIdOf).
+const BUILTIN_SAVE_GROUPS = ["com.flightrabbit.rapid"];
+const saveGroupOf = (manifest) => {
+  const group = manifest?.save?.group;
+  if (typeof group === "string" && group.length <= 64 && ID_RE.test(group)) return group;
+  return BUILTIN_SAVE_GROUPS.includes(manifest?.id) ? manifest.id : "";
+};
+const batteryIdOf = (meta) => meta?.saveGroup || saveIdOf(meta);
 const titleOf = (meta) => (meta?.gameId ? pickText(meta.title, i18n.lang()) || meta.name : meta?.name ?? "");
 const byOpened = (a, b) => (b.opened ?? 0) - (a.opened ?? 0);
 // 라이브러리에 보일 이름: 설명서 게임은 설명서 이름(사람이 이름을 바꿨으면 그 이름), 그 밖은 보관 이름(확장자 뺌).
@@ -2464,7 +2473,7 @@ async function importGame(name, bytes, { replace = null, sha1 = "", file = name,
   }
   const problem = supportProblem(wgba.manifest);
   if (problem) throw new Error(problemText(problem));
-  const info = gameInfo(wgba);
+  const info = { ...gameInfo(wgba), saveGroup: saveGroupOf(wgba.manifest) };
   const shown = pickText(info.title, i18n.lang()) || name;
   let roms = [];
   try {
@@ -2577,12 +2586,48 @@ async function readSave(id) {
   }
 }
 
+// 묶음 칸이 아직 없을 때만(사용자 결정 691 과 같은 결): 연 게임 자기 칸 → 같은 묶음 다른 게임 칸 중 마지막에 저장한 것을 묶음 칸으로 복사. 원본은 그대로, 알림 없음.
+async function adoptGroupSave(meta) {
+  const group = meta.saveGroup;
+  if (!group || (await store.meta(store.saveKey(group)))) return;
+  const roms = await store.list(store.KIND_ROM);
+  const ids = new Set([saveIdOf(meta), ...roms.filter((rom) => rom.saveGroup === group).map(saveIdOf)]);
+  ids.delete(group);
+  const found = [];
+  for (const id of ids) {
+    const info = await store.meta(store.saveKey(id));
+    if (info?.size) found.push(info);
+  }
+  const pick = found.find((info) => info.id === saveIdOf(meta)) ?? found.sort((a, b) => (b.saved ?? 0) - (a.saved ?? 0))[0];
+  if (!pick) return;
+  const bytes = await store.saveBytes(pick.id);
+  if (!bytes?.length) return;
+  await store.putSave(group, bytes, pick.game);
+  logLine("INFO", `[세이브] 묶음 세이브로 복사 ${pick.id} → ${group} (후보 ${found.length}개, 원본 그대로)`);
+}
+
+async function readGameSave(meta) {
+  try {
+    await adoptGroupSave(meta);
+  } catch (error) {
+    logLine("WARN", `[세이브] 묶음 세이브로 복사하지 못함: ${reason(error)}`);
+  }
+  return readSave(batteryIdOf(meta));
+}
+
+function useSaveGroup(meta, wgba) {
+  const group = wgba ? saveGroupOf(wgba.manifest) : "";
+  if ((meta.saveGroup || "") === group) return;
+  meta.saveGroup = group;
+  if (!meta.transient) store.patch(store.romKey(meta.id), { saveGroup: group }).catch(() => {});
+}
+
 const saveFile = (name) => `${String(name).replace(/\.(gba|agb|bin|gb|gbc|wgba|wmba|wapk|wasm)$/i, "")}.sav`;
 
 // input = 설명서의 버튼 목록(resolveInput). 없으면(.gba·설명서 없는 .wgba·.wasm) GBA 10버튼 — 화면·키 지금 그대로.
 async function startHosted(host, meta, input = null, net = null, kind = null) {
   const saveId = saveIdOf(meta);
-  state.game = { id: meta.id, name: meta.name, type: meta.type, key: store.romKey(meta.id), saveId, gameId: meta.gameId ?? "", version: meta.version ?? "", title: titleOf(meta), named: Boolean(meta.named), names: meta.gameId ? meta.title : null, author: meta.author ?? "", build: meta.build ?? "", kind };
+  state.game = { id: meta.id, name: meta.name, type: meta.type, key: store.romKey(meta.id), saveId, batteryId: batteryIdOf(meta), gameId: meta.gameId ?? "", version: meta.version ?? "", title: titleOf(meta), named: Boolean(meta.named), names: meta.gameId ? meta.title : null, author: meta.author ?? "", build: meta.build ?? "", kind };
   context.game = meta.name;
   context.version = meta.gameId ? meta.version ?? "" : "";
   state.quick.played = 0;
@@ -2597,7 +2642,7 @@ async function startHosted(host, meta, input = null, net = null, kind = null) {
   layout();
   applyPlayerPrefs();
   state.game.filter = net?.manifest?.display?.filter ?? null;
-  await player.start({ host, saveId, game: saveId, net });
+  await player.start({ host, saveId, game: batteryIdOf(meta), net });
   applyPlayerPrefs();
   filterUi.onGame();
   hold("sheet", Boolean(state.sheet) && state.sheet !== "net");
@@ -2620,7 +2665,7 @@ const scriptReserved = () => [...new Set([...(keyTable().FAST ?? []), "Tab", "Pa
 
 // ② 자체 JS(runtime script): 격리 틀에서 돈다. 세이브·퀵슬롯은 다른 게임처럼 게임 id 키(saveIdOf).
 async function openScript(meta, wgba) {
-  const save = await readSave(saveIdOf(meta));
+  const save = await readGameSave(meta);
   const input = resolveInput(wgba.manifest);
   const android = androidOf(wgba.manifest);
   if (android) {
@@ -2661,7 +2706,7 @@ async function openScript(meta, wgba) {
 
 async function openRom(meta, bytes) {
   const module = await coreModule();
-  const save = await readSave(saveIdOf(meta));
+  const save = await readGameSave(meta);
   const { host } = await bootHost({ module, rom: bytes, save, log: hostLog });
   const kind = systemKind(host.system, bytes);
   const gb = kind.system === "gb";
@@ -2713,6 +2758,7 @@ async function webRomFor(meta) {
 async function openWasm(meta, bytes, wgba) {
   if (!isWasmBytes(bytes)) throw new Error(t("status.notWasm", { name: meta.name }));
   if (wgba === undefined) wgba = await inspectWgba(bytes);
+  useSaveGroup(meta, wgba);
   const problem = wgba ? supportProblem(wgba.manifest) : null;
   if (problem) throw new Error(problemText(problem));
   if (wgba?.manifest.runtime === "script") return openScript(meta, wgba);
@@ -2735,7 +2781,7 @@ async function openWasm(meta, bytes, wgba) {
     toast(t("status.noRomPicked"), "warn");
     return "";
   }
-  const save = await readSave(saveIdOf(meta));
+  const save = await readGameSave(meta);
   const { host } = await bootHost({ module, rom: rom.bytes, save, log: hostLog, screen: wgba ? screenOf(wgba.manifest) : null });
   await startHosted(host, meta, wgba ? resolveInput(wgba.manifest) : null, { manifest: wgba?.manifest ?? null, build: wgba ? wgba.build : report.canNet ? await sha256Hex(bytes) : "" });
   return meta.name;
@@ -3628,7 +3674,7 @@ async function refreshStart() {
       node.type = "button";
       node.dataset.key = rom.key;
       node.setAttribute("aria-label", displayName(rom));
-      node.append(packNode(rom, looks[index]), make("span", "recent__name", displayName(rom)), make("span", "recent__meta", join(kindText(rom), saves.has(saveIdOf(rom)) ? t("web.lib.hasSave") : "")));
+      node.append(packNode(rom, looks[index]), make("span", "recent__name", displayName(rom)), make("span", "recent__meta", join(kindText(rom), saves.has(batteryIdOf(rom)) ? t("web.lib.hasSave") : "")));
       node.addEventListener("click", () => openStored(rom.key));
       return node;
     }),
@@ -4020,7 +4066,7 @@ function fillCard(key) {
   nameRow.append(make("span", "lib__name", displayName(rom)), button({ kind: "tool", icon: "info", title: t("web.lib.info"), action: "info", onClick: () => showGameInfo(rom) }));
   const update = updater.pending(rom.key);
   if (update) nameRow.append(button({ label: t("update.btn.one"), kind: "small btn--primary", action: "update", onClick: () => openUpdate(rom) }));
-  const meta = make("span", "lib__meta", join(kindText(rom), rom.gameId ? fileType(rom, ".wgba") : "", fmtSize(rom.size), saves.has(saveIdOf(rom)) ? t("web.lib.hasSave") : "", update ? t("update.lib.new", { version: update.to }) : ""));
+  const meta = make("span", "lib__meta", join(kindText(rom), rom.gameId ? fileType(rom, ".wgba") : "", fmtSize(rom.size), saves.has(batteryIdOf(rom)) ? t("web.lib.hasSave") : "", update ? t("update.lib.new", { version: update.to }) : ""));
   const btns = make("div", "lib__btns");
   const act = (label, icon, action, onClick, kind = "") => button({ label, icon, action, kind, onClick });
   const list = running
@@ -4259,7 +4305,7 @@ function openFromLibrary(rom) {
 }
 
 function openGameSaves(rom) {
-  state.lib.savesFor = { id: saveIdOf(rom), name: rom.name, title: displayName(rom) };
+  state.lib.savesFor = { id: batteryIdOf(rom), name: rom.saveGroup || rom.name, title: displayName(rom) };
   openSheet("saves");
 }
 
@@ -4356,7 +4402,7 @@ function saveToDisk(fileName, bytes, type) {
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
 
-const isCurrentSave = (id) => Boolean(state.game) && state.game.saveId === id;
+const isCurrentSave = (id) => Boolean(state.game) && state.game.batteryId === id;
 
 async function currentSaveBytes(id) {
   let bytes = null;
@@ -4375,7 +4421,8 @@ async function exportSave(id, name) {
   toast(t("status.saveExported", { name: saveFile(name) }));
 }
 
-const saveNameOf = (save) => (isCurrentSave(save.id) ? state.game.name : save.game || save.id);
+let groupSaves = new Set(BUILTIN_SAVE_GROUPS);
+const saveNameOf = (save) => (groupSaves.has(save.id) ? save.id : isCurrentSave(save.id) ? state.game.name : save.game || save.id);
 const zipSafeName = (name) => name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_").replace(/^[.\s]+/, "") || "save.sav";
 const dayStamp = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
@@ -4412,7 +4459,9 @@ async function exportAllSaves(saves) {
 
 function savedGames(roms) {
   const games = new Map();
-  for (const rom of [...roms].sort(byOpened)) if (!games.has(saveIdOf(rom))) games.set(saveIdOf(rom), rom);
+  const sorted = [...roms].sort(byOpened);
+  for (const rom of sorted) if (!games.has(saveIdOf(rom))) games.set(saveIdOf(rom), rom);
+  for (const rom of sorted) if (rom.saveGroup && !games.has(rom.saveGroup)) games.set(rom.saveGroup, rom);
   return games;
 }
 
@@ -4462,8 +4511,17 @@ async function renderSaves() {
   } catch {
     failed = true;
   }
-  const games = savedGames(failed ? [] : await store.list(store.KIND_ROM).catch(() => []));
+  const roms = failed ? [] : await store.list(store.KIND_ROM).catch(() => []);
+  const games = savedGames(roms);
   if (state.sheet !== "saves") return;
+  groupSaves = new Set([...BUILTIN_SAVE_GROUPS, ...roms.map((rom) => rom.saveGroup).filter(Boolean)]);
+  if (state.game && state.game.batteryId !== state.game.saveId) groupSaves.add(state.game.batteryId);
+  const sharedBy = (id) => roms.filter((rom) => (rom.saveGroup || (BUILTIN_SAVE_GROUPS.includes(rom.gameId) ? rom.gameId : "")) === id).sort((a, b) => (b.gameId === id) - (a.gameId === id));
+  const saveNote = (id) => {
+    const members = groupSaves.has(id) ? sharedBy(id) : [];
+    if (members.length > 1) return t("web.save.shared", { names: members.map(displayName).join(" · ") });
+    return roms.some((rom) => saveIdOf(rom) === id && batteryIdOf(rom) !== id) ? t("web.save.unused") : "";
+  };
   const children = [];
   // 라이브러리의 "세이브"로 열면 그 게임만(실행 중이 아니어도 내보내기·불러오기)
   const only = state.lib.savesFor;
@@ -4481,14 +4539,15 @@ async function renderSaves() {
     );
     children.push(back, group(t("web.save.ofGame", { name: only.title }), row));
   } else if (state.game) {
-    const { saveId: id, name } = state.game;
+    const { batteryId: id } = state.game;
+    const name = groupSaves.has(id) ? id : state.game.name;
     const row = make("div", "start__actions");
     row.append(
       button({ label: t("web.save.export"), icon: "download", action: "export-current", onClick: () => exportSave(id, name) }),
       button({ label: t("web.save.import"), icon: "upload", action: "import-current", onClick: () => importSave(id, name) }),
     );
     const rom = games.get(id);
-    children.push(group(t("web.save.currentGame", { name: rom ? displayName(rom) : state.game.title || name }), row));
+    children.push(group(t("web.save.currentGame", { name: rom ? displayName(rom) : state.game.title || state.game.name }), row));
   }
   const list = make("ul", "list");
   list.dataset.kind = store.KIND_SAVE;
@@ -4502,7 +4561,7 @@ async function renderSaves() {
         key: save.key,
         name: shown,
         title: shown === file ? file : `${shown}\n${file}`,
-        meta: join(fmtSize(save.size), fmtTime(save.saved), isCurrentSave(save.id) ? t("web.lib.current") : ""),
+        meta: join(fmtSize(save.size), fmtTime(save.saved), saveNote(save.id), isCurrentSave(save.id) ? t("web.lib.current") : ""),
         current: isCurrentSave(save.id),
         actions: [
           button({ kind: "tool", icon: "play", title: t("web.save.run"), action: "run", disabled: !rom, onClick: () => rom && openFromLibrary(rom) }),
