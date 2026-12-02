@@ -41,18 +41,30 @@ export function netConfig(manifest) {
   const pmin = clampN(mp?.players?.min, 2, SLOTS, 2);
   const pmax = Math.max(pmin, clampN(mp?.players?.max, 2, SLOTS, pmin));
   const list = Array.isArray(mp?.purposes) && mp.purposes.length ? mp.purposes : [{ id: "net", name: null }];
+  const room = roomOf(mp);
   const purposes = list.map((p, index) => {
     const range = Array.isArray(p?.players) && p.players.length === 2 ? p.players : null;
     const min = clampN(range?.[0], 2, SLOTS, pmin);
     const max = Math.max(min, clampN(range?.[1], 2, SLOTS, pmax));
-    return { index: index + 1, id: typeof p?.id === "string" && p.id ? p.id : `p${index + 1}`, name: p?.name ?? null, min, max };
+    return { index: index + 1, id: typeof p?.id === "string" && p.id ? p.id : `p${index + 1}`, name: p?.name ?? null, min, max, room: Boolean(room) && p?.room === true };
   });
   const compat = typeof mp?.compat === "string" && mp.compat ? mp.compat : "exact";
-  return { off: "", purposes, compat, min: pmin, max: pmax, sync: mp?.sync === "inputs" ? "inputs" : "messages", rejoin: mp?.rejoin === true, anytime: mp?.join === "anytime", iceServers: mp?.iceServers };
+  return { off: "", purposes, compat, room, min: pmin, max: pmax, sync: mp?.sync === "inputs" ? "inputs" : "messages", rejoin: mp?.rejoin === true, anytime: mp?.join === "anytime", iceServers: mp?.iceServers };
 }
 
-export async function compatKey({ id = "", compat = "exact", build = "", game = "" }) {
-  const base = `${id || "wasm"}|${compat === "exact" ? `b:${build}` : `c:${compat}`}|${game}`;
+export const ROOM_ID_RE = /^[a-z0-9]+(?:[.-][a-z0-9]+)*\.[a-z0-9]+(?:[.-][a-z0-9]+)*$/;
+export const ROOM_COMPAT_RE = /^[a-z0-9.-]{1,32}$/;
+
+export function roomOf(mp) {
+  const r = mp?.room;
+  if (!r || typeof r !== "object" || Array.isArray(r)) return null;
+  if (typeof r.id !== "string" || r.id.length > 64 || !ROOM_ID_RE.test(r.id)) return null;
+  if (r.compat !== undefined && (typeof r.compat !== "string" || !ROOM_COMPAT_RE.test(r.compat))) return null;
+  return { id: r.id, compat: r.compat ?? "" };
+}
+
+export async function compatKey({ id = "", compat = "exact", build = "", game = "", room = null }) {
+  const base = room ? `room:${room.id}|c:${room.compat ?? ""}|${game}` : `${id || "wasm"}|${compat === "exact" ? `b:${build}` : `c:${compat}`}|${game}`;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(base));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -207,6 +219,7 @@ export class NetHost {
     this.game = null;
     this.config = null;
     this.compat = null;
+    this.roomCompat = null;
     this.request = null;
     this.session = null;
     this.dismissed = -1;
@@ -283,9 +296,24 @@ export class NetHost {
     this.icePlan = new IcePlan({ manifestList: config.iceServers, fetchImpl: this.fetchImpl ?? ((...a) => globalThis.fetch(...a)), log: this.log });
     if (game.script) host.onNet = (message) => this.fromScript(message);
     game.hello(config.rejoin);
-    this.compat = compatKey({ id: manifest?.id ?? "", compat: config.compat, build, game: game.gameCompat() });
+    const gameCompat = game.gameCompat();
+    this.compat = compatKey({ id: manifest?.id ?? "", compat: config.compat, build, game: gameCompat });
+    const roomed = config.room ? config.purposes.filter((p) => p.room).map((p) => p.id) : [];
+    if (roomed.length && gameCompat) {
+      this.roomCompat = compatKey({ room: config.room, game: gameCompat });
+      this.log("info", `묶음 방 ${config.room.id}: ${roomed.join("·")} (게임 호환 값 ${gameCompat})`);
+    } else if (roomed.length) this.log("warn", `묶음 방 ${config.room.id}: 게임 호환 값(Web_NetCompat)이 없어 같은 빌드끼리만 연결`);
     this.changed();
     return true;
+  }
+
+  compatFor(purposeId) {
+    const purpose = this.config?.purposes?.find((p) => p.id === purposeId);
+    return purpose?.room && this.roomCompat ? this.roomCompat : this.compat;
+  }
+
+  compatKeys() {
+    return Promise.all([this.compat, this.roomCompat].filter(Boolean));
   }
 
   detach() {
@@ -303,6 +331,7 @@ export class NetHost {
     this.game = null;
     this.config = null;
     this.compat = null;
+    this.roomCompat = null;
     this.dismissed = -1;
     this.lastWanted = 0;
     this.scriptSerial = 0;
@@ -760,7 +789,7 @@ export class NetHost {
   async open(role, { restore = null, seat = null } = {}) {
     if (!this.request || !this.game) throw new Error("no request");
     if (this.session && !this.session.closed) return this.session;
-    const compat = await this.compat;
+    const compat = await this.compatFor(this.request.purpose.id);
     this.icePlan?.setRelay(null);
     const plan = this.icePlan;
     const session = new NetSession({

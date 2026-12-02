@@ -85,6 +85,63 @@ const k3 = await compatKey({ id: "a.b", compat: "proto-1", build: "x1", game: ""
 const k4 = await compatKey({ id: "a.b", compat: "proto-1", build: "x2", game: "" });
 const k5 = await compatKey({ id: "a.b", compat: "proto-1", build: "x2", game: "v9" });
 ok("호환 키: exact 는 빌드가 다르면 다름, 같은 compat 글자면 빌드 달라도 같음, Web_NetCompat 도 섞임", k1 !== k2 && k3 === k4 && k4 !== k5 && k1.length === 64);
+
+// ── 묶음 방(multiplayer.room, README 7.13) ──
+{
+  const room = { id: "com.flightrabbit.rapid", compat: "net1" };
+  const named = (id) => ({ id, name: { ko: id } });
+  const purposes = (marked) => ["trade", "pokochess", "raid", "pokotouch", "zirriboom"].map((id) => ({ ...named(id), ...(marked && ["pokochess", "pokotouch", "zirriboom"].includes(id) ? { room: true } : {}) }));
+  const mpOf = (marked, withRoom = marked) => ({ protocol: 1, players: { min: 2, max: 8 }, compat: "exact", rejoin: true, ...(withRoom ? { room } : {}), purposes: purposes(marked) });
+  const rapid = { id: "com.flightrabbit.rapid", multiplayer: mpOf(true) };
+  const arcade = { id: "com.flightrabbit.grand-arcade", multiplayer: mpOf(true) };
+  const oldRapid = { id: "com.flightrabbit.rapid", multiplayer: mpOf(false) };
+  const roomHost = (compatText) => {
+    const h = fakeHost(0);
+    if (compatText !== null) {
+      h.ex.Web_NetCompat = () => 8;
+      h.text = () => compatText;
+    }
+    return h;
+  };
+  const logs = [];
+  const join = async (manifest, build, compatText) => {
+    const net = new NetHost({ log: (level, text) => logs.push(`${level} ${text}`) });
+    net.attach(roomHost(compatText), { manifest, build });
+    const keys = {};
+    for (const p of ["trade", "pokochess", "raid", "pokotouch", "zirriboom"]) keys[p] = await net.compatFor(p);
+    keys.base = await net.compat;
+    keys.own = (await net.compatKeys()).length;
+    net.request = { serial: 1, purpose: net.config.purposes[1], min: 2, max: 2, role: "any" };
+    const s = await net.open("join");
+    keys.session = s.compat;
+    net.detach();
+    return keys;
+  };
+  const v = "net-2.1.0-0123456789abcdef";
+  const r1 = await join(rapid, "build-rapid", v);
+  const a1 = await join(arcade, "build-arcade", v);
+  const a2 = await join(arcade, "build-arcade", "net-2.2.0-0123456789abcdef");
+  const a3 = await join(arcade, "build-arcade", "net-2.1.0-fedcba9876543210");
+  const o1 = await join(oldRapid, "build-rapid", v);
+  const n1 = await join(arcade, "build-arcade", null);
+  ok("묶음 방: 같은 묶음 = 래피드·아케이드(id·빌드 다름) 포토체스·포코터치·찌리리붐 같은 키 · 세 용도 한 키 · 세션 HELLO 도 같은 키", r1.pokochess === a1.pokochess && r1.pokotouch === a1.pokotouch && r1.zirriboom === a1.zirriboom && r1.pokochess === r1.zirriboom && r1.session === r1.pokochess && a1.session === r1.session && r1.own === 2);
+  ok("묶음 방: 교환·레이드는 지금처럼 같은 빌드끼리(래피드 ≠ 아케이드, 묶음 키 ≠ 빌드 키)", r1.trade !== a1.trade && r1.raid === r1.trade && r1.trade === r1.base && r1.base !== r1.pokochess);
+  ok("묶음 방: 다른 버전·다른 규칙 해시(Web_NetCompat 글) = 다른 키", a2.pokochess !== a1.pokochess && a3.pokochess !== a1.pokochess && a2.trade !== a1.trade);
+  const oldKey = await compatKey({ id: "com.flightrabbit.rapid", compat: "exact", build: "build-rapid", game: v });
+  ok("묶음 방: 필드 없음(옛 .wgba) = 모든 용도가 옛 키(id + 빌드 + Web_NetCompat) 그대로 · 새 래피드의 교환 키와 같음 · 묶음 키와 다름", ["trade", "pokochess", "raid", "pokotouch", "zirriboom"].every((p) => o1[p] === oldKey) && o1.session === oldKey && r1.trade === oldKey && o1.pokochess !== r1.pokochess && o1.own === 1);
+  ok("묶음 방: Web_NetCompat 없음 = 묶음 쓰지 않고 같은 빌드끼리 · 기록 경고", n1.pokochess === n1.base && n1.own === 1 && logs.some((l) => l.startsWith("warn") && l.includes("Web_NetCompat")));
+  const bad = [{ id: "../x" }, { id: "com.a.b", compat: "Net 1" }, { compat: "net1" }, "com.a.b", ["com.a.b"]];
+  ok("묶음 방: room 규칙 밖(id 형식·compat 글자·객체 아님) = 무시(용도 room 거짓)", bad.every((r) => netConfig({ multiplayer: { protocol: 1, room: r, purposes: [{ ...named("pokochess"), room: true }] } }).room === null && !netConfig({ multiplayer: { protocol: 1, room: r, purposes: [{ ...named("pokochess"), room: true }] } }).purposes[0].room) && netConfig({ multiplayer: { protocol: 1, room: { id: "com.a.b" }, purposes: [{ ...named("pokochess"), room: true }] } }).purposes[0].room);
+  const roomWarn = (mp, runtime) => {
+    const errors = [];
+    const warnings = [];
+    checkManifest({ ...(runtime ? { runtime } : {}), multiplayer: { protocol: 1, ...mp } }, errors, warnings);
+    return { errors: errors.filter((e) => e.includes("room")).length, warnings: warnings.filter((w) => w.includes("room")).length };
+  };
+  const good = roomWarn({ room, purposes: purposes(true) });
+  const checks = [roomWarn({ room: { id: "x" }, purposes: purposes(true) }), roomWarn({ purposes: purposes(true) }), roomWarn({ room, purposes: purposes(false) }), roomWarn({ room, purposes: [{ ...named("a"), room: "yes" }, { ...named("b"), room: true }] }), roomWarn({ room, purposes: purposes(true) }, "script")];
+  ok("검사: room 바름 = 경고 0 · 규칙 밖 · room 없이 room: true · room: true 용도 없음 · room 이 불리언 아님 · ② 게임 = 경고(오류 0)", good.errors === 0 && good.warnings === 0 && checks.every((c) => c.errors === 0 && c.warnings === 1), JSON.stringify(checks));
+}
 ok("닉네임 정리(제어 문자·길이 16)", cleanNick(`  a${String.fromCharCode(7)}b  c  `, "?") === "ab c" && [...cleanNick("가".repeat(30))].length === 16 && cleanNick("   ", "기본") === "기본");
 const q = qrMatrix("A".repeat(111));
 ok("QR: 111자 연결 코드 = 버전 7(45칸)", q.version === 7 && q.size === 45, `v${q.version}`);

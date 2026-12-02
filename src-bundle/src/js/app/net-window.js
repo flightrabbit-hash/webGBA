@@ -325,7 +325,7 @@ export class NetWindow {
       return false;
     }
     if (!this.net.game || !this.net.config?.rejoin || !this.signal) return false;
-    const c = await signalCompat(this.net.compat);
+    const c = await signalCompat(this.net.compatFor(rec.purpose));
     if (seq !== this.backSeq || c !== rec.c || this.net.active || !this.net.offerBack(rec)) return false;
     this.back = { ...rec, guest: true };
     this.backTimer = setTimeout(() => this.expireBack(), left);
@@ -377,7 +377,7 @@ export class NetWindow {
       return false;
     }
     if (!this.net.game || !this.net.config?.rejoin) return false;
-    const c = await signalCompat(this.net.compat);
+    const c = await signalCompat(this.net.compatFor(rec.purpose));
     if (seq !== this.backSeq || c !== rec.c || this.net.active || !this.net.offerBack(rec)) return false;
     this.back = rec;
     this.backTimer = setTimeout(() => this.expireBack(), left);
@@ -1171,7 +1171,7 @@ export class NetWindow {
     const rows = [];
     for (const room of n.rooms) {
       const same = room.c === n.compat;
-      if (same && room.p !== purpose) continue;
+      if (same ? room.p !== purpose : n.own?.includes(room.c)) continue;
       if (!same) {
         const cant = k.make("span", "net-cant");
         cant.append(k.make("span", "net-cant__text", t("net.nearCant")));
@@ -1205,10 +1205,11 @@ export class NetWindow {
       if (seq !== this.nearSeq || !this.nearWanted()) return;
       let wait = NEAR_MS;
       try {
-        const compat = await signalCompat(this.net.compat);
+        const compat = await signalCompat(this.net.compatFor(this.request?.purpose?.id));
+        const own = await Promise.all((await this.net.compatKeys()).map((key) => signalCompat(key)));
         const got = await this.signal.near();
         if (seq !== this.nearSeq) return;
-        this.near = { state: "ok", rooms: Array.isArray(got.rooms) ? got.rooms : [], compat };
+        this.near = { state: "ok", rooms: Array.isArray(got.rooms) ? got.rooms : [], compat, own };
       } catch (error) {
         if (seq !== this.nearSeq) return;
         this.near = { state: error instanceof SignalError && error.code === "offline" ? "offline" : "fail", rooms: [] };
@@ -1448,7 +1449,7 @@ export class NetWindow {
     }
     if (!this.signal) return this.fallToCodes(null);
     const r = this.request;
-    const info = { c: await signalCompat(this.net.compat), p: signalPurpose(r?.purpose?.id), m: session.max, n: [...this.kit.nick()].slice(0, NICK_MAX).join("") };
+    const info = { c: await signalCompat(this.net.compatFor(r?.purpose?.id)), p: signalPurpose(r?.purpose?.id), m: session.max, n: [...this.kit.nick()].slice(0, NICK_MAX).join("") };
     const host = new RoomHost({
       signal: this.signal,
       session,
@@ -1519,7 +1520,7 @@ export class NetWindow {
     this.paintNear();
     let session = null;
     try {
-      const info = { room, c: await signalCompat(this.net.compat), p: signalPurpose(this.request?.purpose?.id), n: [...this.kit.nick()].slice(0, NICK_MAX).join("") };
+      const info = { room, c: await signalCompat(this.net.compatFor(this.request?.purpose?.id)), p: signalPurpose(this.request?.purpose?.id), n: [...this.kit.nick()].slice(0, NICK_MAX).join("") };
       let got = await this.signal.join(info);
       const until = Date.now() + JOIN_WAIT_MS;
       while (got.wait) {

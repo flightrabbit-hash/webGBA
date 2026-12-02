@@ -12,7 +12,7 @@ import { concat, customSection, deflateBytes, leb, MAX_ROM_PAYLOAD, CODE_LEVEL, 
 import { checkBoard } from "./net/board.js";
 import { pickTextKey, TEXT_LANGS } from "./lang-text.js";
 import { readIceServers } from "./net/ice.js";
-import { netNewer } from "./net/net-host.js";
+import { netNewer, roomOf } from "./net/net-host.js";
 import { FILTERS, SECTION_IDS } from "./screen-filter.js";
 
 export const SECTION_PREFIX = "webgba.";
@@ -914,6 +914,23 @@ function textProblems(key, value, max) {
   return { errors, warnings };
 }
 
+function checkRoom(m, warnings) {
+  const mp = m.multiplayer;
+  const marked = (mp.purposes ?? []).filter((p) => p?.room !== undefined);
+  for (const p of marked) if (typeof p.room !== "boolean") warnings.push(`multiplayer.purposes ${p.id}: room 은 true·false 라 이 칸을 무시합니다: ${JSON.stringify(p.room)}`);
+  const roomed = marked.filter((p) => p.room === true).map((p) => p.id);
+  if (mp.room === undefined) {
+    if (roomed.length) warnings.push(`multiplayer.room 이 없어 용도 ${roomed.join("·")} 의 room 을 무시합니다(같은 빌드끼리)`);
+    return;
+  }
+  if (!roomOf(mp)) {
+    warnings.push(`multiplayer.room 이 규칙 밖이라 묶음 방 없이 같은 빌드끼리 연결합니다(id = 게임 id 형식, compat = 영문 소문자·숫자·.- 1~32자): ${JSON.stringify(mp.room)}`);
+    return;
+  }
+  if (!roomed.length) warnings.push("multiplayer.room 이 있는데 room: true 인 용도가 없어 묶음 방을 쓰지 않습니다");
+  else if (m.runtime === "script") warnings.push("② 게임은 게임 호환 값(Web_NetCompat)을 알릴 수 없어 multiplayer.room 을 쓰지 않습니다(같은 빌드끼리)");
+}
+
 /** 설명서만 보는 검사(모듈 없이). errors·warnings 에 글을 더한다. */
 export function checkManifest(m, errors, warnings) {
   if (!m || typeof m !== "object" || Array.isArray(m)) return errors.push("설명서가 JSON 객체가 아닙니다");
@@ -985,6 +1002,7 @@ export function checkManifest(m, errors, warnings) {
       for (const e of ice.errors) errors.push(`multiplayer.${e}`);
       for (const w of ice.warnings) warnings.push(`multiplayer.${w}`);
     }
+    checkRoom(m, warnings);
   }
   if (m.update !== undefined) checkUpdateField(m.update, errors);
   if (m.group !== undefined && !GAME_GROUPS.includes(m.group)) errors.push(`group 이 ${GAME_GROUPS.join("·")} 가 아닙니다: ${m.group}`);
@@ -1319,6 +1337,7 @@ export async function checkWgba(bytes, { compile = true, deep = true } = {}) {
         if (net && net < WEBAPI_NET.length) warnings.push(`Web_Net* 일곱 개 중 ${net}개만 있습니다 — 멀티플레이를 쓰지 않는 것으로 봅니다`);
         if (!netNewer(m) && exportsSet.has("Web_NetBoard") && !m.multiplayer?.board) warnings.push("Web_NetBoard 가 있는데 설명서에 multiplayer.board 가 없습니다 — 상태 표를 읽지 않습니다");
         if (!netNewer(m) && m.multiplayer?.board && !exportsSet.has("Web_NetBoard")) warnings.push("multiplayer.board 가 있는데 Web_NetBoard 내보내기가 없습니다 — 사람 목록만 보입니다");
+        if (!netNewer(m) && roomOf(m.multiplayer) && (m.multiplayer.purposes ?? []).some((p) => p?.room === true) && !exportsSet.has("Web_NetCompat")) warnings.push("multiplayer.room 이 있는데 Web_NetCompat 내보내기가 없습니다 — 묶음 방 없이 같은 빌드끼리 연결합니다");
         const w = m.screen?.width ?? 240;
         const h = m.screen?.height ?? 160;
         const customButtons = (m.input?.buttons ?? []).length > 0 || (m.input?.preset ?? "gba") !== "gba";

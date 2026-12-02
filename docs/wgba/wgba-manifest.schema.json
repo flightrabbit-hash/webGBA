@@ -173,11 +173,21 @@
             "properties": {
               "id": { "type": "string", "pattern": "^[a-z0-9-]{1,32}$" },
               "name": { "$ref": "#/$defs/text48" },
-              "players": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 2, "maximum": 8 } }
+              "players": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 2, "maximum": 8 } },
+              "room": { "type": "boolean", "default": false, "description": "true = 이 용도는 multiplayer.room 묶음 방에서 찾음(README 7.13). 없거나 false 면 compat 규칙대로" }
             }
           }
         },
         "compat": { "type": "string", "maxLength": 64 },
+        "room": {
+          "type": "object",
+          "required": ["id"],
+          "description": "묶음 방(README 7.13): room: true 인 용도는 id 가 달라도 room.id·room.compat·게임 호환 값(Web_NetCompat)이 같은 게임끼리 연결. 규칙 밖이면 무시(경고)하고 같은 빌드끼리, 옛 webGBA 도 무시",
+          "properties": {
+            "id": { "type": "string", "maxLength": 64, "pattern": "^[a-z0-9]+(?:[.-][a-z0-9]+)*\\.[a-z0-9]+(?:[.-][a-z0-9]+)*$", "description": "묶음 id(게임 id 형식). 보통 묶음의 주인 게임 id" },
+            "compat": { "type": "string", "pattern": "^[a-z0-9.-]{1,32}$", "description": "묶음 규칙 이름(선택). 같은 묶음 안에서 통신 규칙이 바뀌면 올림" }
+          }
+        },
         "sync": { "enum": ["messages", "inputs"], "default": "messages" },
         "inputDelay": { "type": "integer", "minimum": 1, "maximum": 10, "default": 3 },
         "join": { "enum": ["anytime"], "description": "anytime = 중간 참가 게임: 멀티플레이 창을 자동으로 열지 않고 시간 초과 없음, 방장이 방을 만들거나 갱신한 뒤 2분 30초 동안 참가를 받음(README 7.12)" },

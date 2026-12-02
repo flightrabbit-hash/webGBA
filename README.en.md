@@ -271,7 +271,7 @@ Terms used in this specification:
 4. [Runtimes](#4-runtimes) — ① Web API (no JS) · ② own JS (isolated)
 5. [Key mapping](#5-key-mapping)
 6. [Cartridge art](#6-cartridge-art) — label · front · spine
-7. [Multiplayer](#7-multiplayer) — room codes, nearby rooms, connection codes, status board, rejoin, relay servers, drop-in
+7. [Multiplayer](#7-multiplayer) — room codes, nearby rooms, connection codes, status board, rejoin, relay servers, drop-in, room groups
 8. [Security rules](#8-security-rules)
 9. [Making one](#9-making-one)
 10. [Validation](#10-validation)
@@ -441,7 +441,7 @@ JSON schema for validation: [wgba-manifest.schema.json](docs/wgba/wgba-manifest.
 | `rom` | object | ①: `required` (default true — **if there is no ROM chunk and this is not `false`, the host asks the user to pick a ROM file. Games that run without a ROM must set `false`**). `sha1` and `hint` are reserved (currently a mismatching `sha1` only gives a validation warning) |
 | `entry` | object | Required for ②: `style` `"module"`·`"emscripten"`, `js` chunk name (always `"js"` in spec 1 — leaving it out also means `"js"`; any other value gets a `check` warning and is ignored), `args` (emscripten `arguments`) |
 | `files` | object | ② only: file name the game JS asks for → chunk name (`data.<name>` or `rom`). E.g. `{"game.data": "data.game"}` |
-| `multiplayer` | object | Multiplayer — players, purposes, compatibility, status board, rejoin, drop-in, connection servers. [Chapter 7](#7-multiplayer) |
+| `multiplayer` | object | Multiplayer — players, purposes, compatibility, status board, rejoin, drop-in, connection servers, room groups. [Chapter 7](#7-multiplayer) |
 | `update` | object | Online updates — `feed` (`https://` address of the version file) and `key` (signing public key). [Chapter 12](#12-online-updates-update-spec-1-extension) |
 
 #### 3.3 Example (① 240×160 game without a ROM)
@@ -858,7 +858,7 @@ Missing pictures (sizes or formats outside the rules, broken pictures, or a diff
 
 > Multiplayer protocol 1. The current webGBA (Windows app and web version) connects players with **a 6-digit room code** (same Wi-Fi or other networks) and the same Wi-Fi's **nearby-room list** (matchmaking server), and when the server cannot be reached, by **exchanging connection codes (or QR) twice**. On networks where a direct connection does not work it goes through a Cloudflare relay server (TURN) (7.11). It opens games with `needs: ["net"]`, calls `Web_NetHost(1, 1)` (`Web_NetHost(1, 5)` for `rejoin` games), and gives ② games `webgba.net` when the manifest has `multiplayer`. Input sync (`sync: "inputs"`, 7.6) is not supported (`flags` bit 1 = 0).
 > An older webGBA that does not know multiplayer never calls `Web_NetHost` and its `webgba.net` is `null`, so games should hide their link menus there (7.8). The protocol may change.
-> Protocol 1 extensions (optional): a game can name its own connection servers (`multiplayer.iceServers`, 7.11). When a game sets `multiplayer.rejoin`, a player whose connection dropped can **rejoin** the same seat (7.10). A game that takes players at any time sets `multiplayer.join: "anytime"`: no automatic dialog, no timeout, and players are taken for 2 min 30 s after the host creates or renews the room (7.12).
+> Protocol 1 extensions (optional): a game can name its own connection servers (`multiplayer.iceServers`, 7.11). When a game sets `multiplayer.rejoin`, a player whose connection dropped can **rejoin** the same seat (7.10). A game that takes players at any time sets `multiplayer.join: "anytime"`: no automatic dialog, no timeout, and players are taken for 2 min 30 s after the host creates or renews the room (7.12). Different games with the same link rules can share the rooms of some purposes with `multiplayer.room` (7.13).
 
 #### 7.1 Overview
 
@@ -871,7 +871,7 @@ The game only says "I need a link partner now" and handles the bytes it sends an
 - One session = one room, 2–8 players. The device that made the room is **seat 0 (host)**, the others get 1, 2, … in joining order.
 - Messages are reliable (never lost) and ordered per sender. One message is up to 16384 bytes.
 - Sending to `TO_ORDERED` makes everyone, including you, receive messages **in the same order** (the room host orders them).
-- Only the same game (or the same compatibility key) can connect.
+- Only the same game (or the same compatibility key) can connect. Room-group purposes (7.13) also connect to other games of the same group.
 - Only games that cannot be played at all without multiplayer write `needs: ["net"]`.
 
 #### 7.2 Manifest field `multiplayer`
@@ -886,7 +886,9 @@ Absent means the game does not use multiplayer (a ① game with the exports but 
 | `purposes[].id` | string (lowercase letters, digits, `-`, up to 32) | yes | — | Stable name. Different purposes never connect to each other |
 | `purposes[].name` | name per language | yes | — | Name shown in the dialog (e.g. Trade, Battle) |
 | `purposes[].players` | `[min, max]` | no | `players` | Player count for this purpose |
+| `purposes[].room` | boolean | no | `false` | `true` = this purpose finds players in the room group (`room`, 7.13) |
 | `compat` | string | no | `"exact"` | Who you can play with. `"exact"` = same `id` + same build id (3.4) (files that differ only in manifest or cartridge art can connect). Any other string = games with the same `id` and the same string (e.g. several versions with the same link rules) |
+| `room` | `{ "id": string, "compat": string }` | no | none | Room group (7.13). Purposes with `room: true` connect games whose `room` and game compatibility value (`Web_NetCompat`) match, even with a different game `id` or build |
 | `sync` | `"messages"` \| `"inputs"` | no | `"messages"` | `"inputs"` = the host lines up everyone's keys every frame (7.6, optional feature — not supported by the current webGBA, which behaves as `"messages"`) |
 | `inputDelay` | integer | no | `3` | With `sync: "inputs"`, how many frames later keys take effect (1–10) |
 | `rejoin` | boolean | no | `false` | `true` = rejoin (7.10). A dropped guest's seat is kept until the session ends and the same device can come back to it |
@@ -925,7 +927,7 @@ The game counts as supporting multiplayer only when all seven exist: `Web_NetWan
 | `Web_NetInBuffer` | `(u32 len) → ptr` | For each received message, before `Web_RunFrame` | Where to write `len` bytes. **0 = no room right now** → the host keeps the message and retries next frame (order preserved) |
 | `Web_NetIn` | `(u32 from, u32 len)` | After writing the bytes there | Confirms receipt. `from` = sender seat. Bit 8 (`0x100`) set = a state bundle (7.10, `rejoin` games only) |
 | `Web_NetBoard` | `() → ptr` | Once after the session opens | Optional. Where the 400-byte player status table is (7.9.2). Read only when the manifest has `multiplayer.board` |
-| `Web_NetCompat` | `() → ptr` | Once before a session | Optional. A NUL-terminated ASCII compatibility key of up to 64 characters (e.g. a build hash). If present it is appended to the manifest `compat` and compared too |
+| `Web_NetCompat` | `() → ptr` | Once before a session | Optional. A NUL-terminated ASCII compatibility key of up to 64 characters (e.g. a build hash). If present it is appended to the manifest `compat` and compared too. For room-group purposes (7.13) it is appended to `room` instead (required there) |
 
 One host frame:
 
@@ -1217,7 +1219,7 @@ Matchmaking server use: the host of a rejoin session refreshes even a full room 
 
 In a `rejoin` game, if the host closes the app while users are in the room (closing the window or tab, reloading) or the app is killed, the room stays for **2 minutes**. When the host reopens the app within 2 minutes and opens the same game (same game id and version), the first screen of the multiplayer window shows **Return to previous room**; it takes the host back to the host seat with the same room code. Users reconnect automatically, and the host takes over one user's game state (state bundle) and continues.
 
-- During a session the host device keeps the room details (room code, host proof, game compatibility key, seats, seat keys, time) on the device (web `localStorage`, exe settings file) and drops them after 2 minutes. They are deleted at once when the host closes the room or the session ends. Another game does not show them, and making a new room or joining another room instead of returning closes the previous room.
+- During a session the host device keeps the room details (room code, host proof, game compatibility key, seats, seat keys, time) on the device (web `localStorage`, exe settings file) and drops them after 2 minutes. They are deleted at once when the host closes the room or the session ends. Another game does not show them (for room-group purposes a game of the same group does, 7.13), and making a new room or joining another room instead of returning closes the previous room.
 - Users see "Waiting for the host… m:ss left", the game is paused (webGBA stops the frames), and "Play alone" stays available. After 2 minutes the session ends with `CLOSED(HOST_LEFT)`.
 - Events: users get `HOLD` (own seat) → `HOLD(0)`. When the host is back, one user chosen by webGBA (the lowest seat among the users asking to reconnect at that time) gets `BACK(0)` and **sends a state bundle to seat 0** (the same as the host does on `BACK(s)`). The other users get `REJOINED` (own seat) and wait for the bundle from the host game. The returning host device gets `REJOINED(0)` instead of `OPEN` and waits for the bundle; seats not back yet come as `HOLD(s)`, later `BACK(s)` (only after the bundle arrived). If no bundle arrives within 10 seconds, the remaining `BACK` events are sent anyway.
 - When the host app closes, webGBA tells the users at once (a connection control message) and asks the server to keep the room (`POST /api/v1/mp/away`, host proof). If the host drops without telling (killed app and so on), a user that gets no answer to reconnecting for 20 seconds asks the server to keep it (`POST /api/v1/mp/hold`, join ticket). The keep time is 2 minutes from the first request and is never extended. Returning = `POST /api/v1/mp/back` (host proof only, only while the room record exists).
@@ -1235,7 +1237,7 @@ apply bundle → BACK(s) → bundle → s                                    app
 
 In a `rejoin` game, when a user who joined by room code closes the app (window or tab closed, reload, crash) or loses the connection, the host keeps the seat (`HOLD`). When the user opens the same game (same game id and version) again on the same device, the first screen of the multiplayer window shows **Return to previous room** (room code and host name); it rejoins the same seat of the same room (the same path as 7.10).
 
-- During the session the user device keeps the seat information (room code, seat, seat key, join ticket) on the device (web `localStorage`, exe settings file) and deletes it when the session ends (leave, host left, continue alone, another game). Ten minutes after it was last kept it is no longer shown.
+- During the session the user device keeps the seat information (room code, seat, seat key, join ticket) on the device (web `localStorage`, exe settings file) and deletes it when the session ends (leave, host left, continue alone, another game). Ten minutes after it was last kept it is no longer shown. For room-group purposes (7.13) another game of the same group can return too (same compatibility key).
 - Events: the host and other devices get `BACK(s)`, the returning device `REJOINED(s)` (a freshly opened game, so no `OPEN` or `HOLD`). The host game sends a state bundle as in 7.10.
 - Making a new room or joining another room instead deletes the seat information and tells the host (the same notice as continue alone), which frees the kept seat.
 - If the host has ended the session meanwhile, the attempt ends with `CLOSED(HOST_LEFT)`.
@@ -1283,6 +1285,53 @@ For games played alone that let others join at any time (e.g. joining an arcade 
 - Closing or cancelling the dialog does not send `CLOSED(CANCEL)` to the game (only a join attempt in progress is dropped). To close the room use "Leave room" → `CLOSED(LEFT)`.
 - The guest's way in, `rejoin` (7.10), internet connections (7.11) and the status menu (7.9) are unchanged.
 - Matchmaking server: while taking players the host checks for a player's answer every 3 seconds (5 after a minute, 1 command). One room creation or renew = about 45 commands over its 2 min 30 s (create or renew 4–6 + checks about 38 + stop marker 3), and 0 while playing after it stops. Games with rejoin (7.10) keep refreshing the room every 120 seconds after it stops while players are in, so dropped seats can come back (3–4 commands, about 120 an hour).
+
+#### 7.13 Room groups (`room`, protocol 1 extension)
+
+Different games with the same link rules (e.g. a main game and a small game that packs only its minigames) share the rooms of some purposes. Put `multiplayer.room` in the manifest and mark the shared purposes with `"room": true`. Purposes without it stay as they are (`compat` rule).
+
+| Key | Type | Description |
+|---|---|---|
+| `room.id` | string (game id form, up to 64) | Required. The group id, usually the `id` of the group's owner game |
+| `room.compat` | string (lowercase letters, digits, `.`, `-`, 1–32) | Optional (default empty). Name of the group's link rules — raise it when the whole group's rules change |
+| `purposes[].room` | boolean | `true` = this purpose finds players in the room group |
+
+- **Compatibility key**: purposes with `room: true` = SHA-256(`room:<room.id>|c:<room.compat>|<Web_NetCompat text>`) — the game `id`, build id and `compat` are left out. Other purposes = as before (`id` + `compat`/build id + `Web_NetCompat` text). E.g. trade and raid only between the same build, minigames between all games of the group.
+- **`Web_NetCompat` is required**: a room group only trusts the compatibility value the game reports to know the rules are the same. Without the export, or with an empty text, `room` is ignored and only the same build connects (log warning, file check warning). Games of one group must return the same text only when their link rules (code, tables, version) are the same (e.g. `net-<version>-<rules hash>`). ② games cannot report a value, so they do not use `room`.
+- Games of one group keep the same `id`, player count and `board` (7.9.1) for the grouped purposes. Purpose numbers (array order) follow each game's own manifest; connections compare the purpose `id`.
+- Creating rooms, room codes, nearby rooms, connection codes, user return and host return (7.10) all use the per-purpose key. So "Return to previous room" for a grouped purpose also shows when another game of the same group is opened (same key and same purpose).
+- Nearby-room list: same key and same purpose = join, this game's rooms of other purposes (other keys included) = hidden, anything else = cannot join.
+- An older webGBA does not know `room` and ignores it → same build only, as before. So between an older and a newer webGBA the rooms of grouped purposes are not visible to each other, even for the same file. Other purposes connect as before.
+- If `room` is out of the rules (not an object, `id` not in game id form, `compat` characters out of range) it is ignored and only the same build connects (file check warning). A purpose with `"room": true` but no `room` is ignored too (warning).
+- Security: a group key is as strong as a `compat` string (anyone can write the same `room.id`). The game checks for itself that results do not drift (e.g. a periodic state hash comparison).
+
+Example: the main game `com.flightrabbit.rapid` and the minigame pack `com.flightrabbit.grand-arcade`. Both run the same code, so the purpose list (numbers) stays the same and only the three minigame purposes open in the room group. The main game's manifest carries the same `room` and `"room": true`. The save uses `save.group` (chapter 3 table) to share the main game's standard save.
+
+```json
+{
+  "wgba": 1,
+  "id": "com.flightrabbit.grand-arcade",
+  "version": "2.1.0",
+  "name": { "ko": "포켓몬스터 그랜드 아케이드", "en": "Pokémon Grand Arcade", "ja": "ポケモン グランドアーケード" },
+  "shortName": { "ko": "포켓몬스터 그랜드 아케이드", "en": "Pokémon Grand Arcade", "ja": "ポケモン グランドアーケード" },
+  "runtime": "webapi",
+  "save": { "kind": "flash", "maxSize": 524288, "group": "com.flightrabbit.rapid" },
+  "multiplayer": {
+    "protocol": 1,
+    "players": { "min": 2, "max": 8 },
+    "compat": "exact",
+    "rejoin": true,
+    "room": { "id": "com.flightrabbit.rapid", "compat": "net1" },
+    "purposes": [
+      { "id": "trade",     "name": { "ko": "교환", "en": "Trade", "ja": "こうかん" }, "players": [2, 2] },
+      { "id": "pokochess", "name": { "ko": "포토체스", "en": "Pokochess", "ja": "ポケチェス" }, "players": [2, 8], "room": true },
+      { "id": "raid",      "name": { "ko": "레이드 배틀", "en": "Raid Battle", "ja": "レイドバトル" }, "players": [2, 4] },
+      { "id": "pokotouch", "name": { "ko": "포코터치", "en": "Pokotouch", "ja": "ポコタッチ" }, "players": [2, 4], "room": true },
+      { "id": "zirriboom", "name": { "ko": "찌리리붐", "en": "Zirriboom", "ja": "ビリリボム" }, "players": [2, 4], "room": true }
+    ]
+  }
+}
+```
 
 ---
 
@@ -1877,8 +1926,8 @@ You help me pack my WebAssembly game into a webGBA .wgba file (spec 1). Follow t
 [Multiplayer — protocol 1, supported by the current webGBA (Windows app and web version)]
 - webGBA does the connecting: 6-digit room code, nearby rooms on the same Wi-Fi, connection codes (QR). A direct device-to-device connection (WebRTC) is tried first; networks where that fails go through a Cloudflare relay server (TURN; content stays DTLS-encrypted). The game only asks for "I need players", sends and receives bytes, and handles events. The game never opens network connections itself (WebSocket, WebRTC, fetch).
 - Session = one room, 2–8 players. Room host = slot 0, then 1, 2, … in join order. Messages are never lost and keep each sender's order; one message is up to 16384 bytes; keep each frame's total sends at 65536 bytes or less. Only the same game connects (compat).
-- Manifest "multiplayer": protocol 1 (required — when it is higher than the host knows, the host turns only multiplayer off and runs the game: ① no Web_NetHost call, ② webgba.net = null) · players{min,max} (2–8, default 2·2) · purposes[{id (lowercase letters, digits, -, 32 characters), name (per-language text), players[min,max]}] (array order = purpose number from 1; different purposes never connect; absent = one purpose) · compat ("exact" default = same id + same build id / any other string = games with the same id and that string) · rejoin (true = rejoin) · join ("anytime" = drop-in) · iceServers ([{urls: stun:/turn:/turns: addresses (4 in total), username·credential or credentialUrl (https; the host GETs it when connecting → {username, credential, ttl}; CORS must allow https://webgba.vercel.app and http://ui.localhost)}] — when given, only this list is used instead of webGBA's default STUN/TURN; fixed credentials can be pulled out of the file by anyone, so credentialUrl is recommended) · board (status board, below). sync "inputs" and inputDelay are in the spec but not supported by the current webGBA, so do not use them.
-- webapi exports (all seven are needed for multiplayer): Web_NetWanted()→u32 · Web_NetEvent(kind,a,b) · Web_NetOut()→ptr · Web_NetOutLen()→u32 · Web_NetOutClear() · Web_NetInBuffer(len)→ptr (0 = no room right now → the host retries next frame, in order) · Web_NetIn(from,len) (from bit 8 = 0x100 means a state bundle). Optional: Web_NetHost(protocol,flags) (once after Web_Init; flags bit 0 = ordered, bit 1 = input sync (0 now), bit 2 = rejoin — if it is never called, hide the link menus) · Web_NetBoard()→ptr · Web_NetCompat()→ptr (NUL-terminated ASCII compatibility key up to 64 characters, appended to compat for comparison). No new imports.
+- Manifest "multiplayer": protocol 1 (required — when it is higher than the host knows, the host turns only multiplayer off and runs the game: ① no Web_NetHost call, ② webgba.net = null) · players{min,max} (2–8, default 2·2) · purposes[{id (lowercase letters, digits, -, 32 characters), name (per-language text), players[min,max]}] (array order = purpose number from 1; different purposes never connect; absent = one purpose) · compat ("exact" default = same id + same build id / any other string = games with the same id and that string) · room ({id (game id form), compat (optional, lowercase letters, digits, .- up to 32)} = room group: purposes marked room: true connect games whose room and Web_NetCompat text match, even with a different game id or build; ① only, Web_NetCompat required (without it, same build only)) · rejoin (true = rejoin) · join ("anytime" = drop-in) · iceServers ([{urls: stun:/turn:/turns: addresses (4 in total), username·credential or credentialUrl (https; the host GETs it when connecting → {username, credential, ttl}; CORS must allow https://webgba.vercel.app and http://ui.localhost)}] — when given, only this list is used instead of webGBA's default STUN/TURN; fixed credentials can be pulled out of the file by anyone, so credentialUrl is recommended) · board (status board, below). sync "inputs" and inputDelay are in the spec but not supported by the current webGBA, so do not use them.
+- webapi exports (all seven are needed for multiplayer): Web_NetWanted()→u32 · Web_NetEvent(kind,a,b) · Web_NetOut()→ptr · Web_NetOutLen()→u32 · Web_NetOutClear() · Web_NetInBuffer(len)→ptr (0 = no room right now → the host retries next frame, in order) · Web_NetIn(from,len) (from bit 8 = 0x100 means a state bundle). Optional: Web_NetHost(protocol,flags) (once after Web_Init; flags bit 0 = ordered, bit 1 = input sync (0 now), bit 2 = rejoin — if it is never called, hide the link menus) · Web_NetBoard()→ptr · Web_NetCompat()→ptr (NUL-terminated ASCII compatibility key up to 64 characters, appended to compat for comparison, or to room for room-group purposes). No new imports.
 - The host's frame: for each received message Web_NetInBuffer(len) → write → Web_NetIn(from,len) → Web_RunFrame(keys) → send the records from Web_NetOut·Web_NetOutLen → Web_NetOutClear() → check Web_NetWanted() (open the window, end the session).
 - Web_NetWanted value: bits 0–7 purpose number (0 = first purpose) · 8–11 minimum players (0 = 2) · 12–15 maximum players (0 = same as minimum) · 16–17 role (0 any, 1 host only, 2 join only) · 18–23 = 0 · 24–31 request number (+1 every time the game looks for new players, 1 after 255). Keep returning the same value during a session; 0 = end of link (the host finishes pending sends, closes the session and sends CLOSED(LEFT)).
 - Send records (little endian, back to back): u16 content length n (1–16384) · u8 target (0–7 = slot, 0xFE = TO_ORDERED everyone including me, all in the same order, 0xFF = TO_ALL everyone except me) · u8 type (0 message; rejoin games only: 1 = state bundle piece, 2 = last piece) · n content bytes; the next record starts on a 4-byte boundary. Records queued without a session are dropped.
