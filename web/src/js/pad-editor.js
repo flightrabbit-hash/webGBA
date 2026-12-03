@@ -1141,17 +1141,26 @@ export class PadEditor {
     event.preventDefault();
     event.stopPropagation();
     this.select(id);
+    this.drag = { id, kind, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, ...this.grab(id) };
+    const win = this.deps.win();
+    // 손잡이·테두리 자체가 포인터를 잡아 두어(손가락이 벗어나도) 다른 요소로 새지 않게 — 리사이징이 늘 시작되게.
+    event.currentTarget?.setPointerCapture?.(event.pointerId);
+    this.moveFn = (e) => this.onMove(e);
+    this.upFn = (e) => this.onUp(e);
+    this.secondFn = (e) => this.onSecond(e);
+    win.addEventListener("pointermove", this.moveFn, { passive: false });
+    win.addEventListener("pointerup", this.upFn);
+    win.addEventListener("pointercancel", this.upFn);
+    win.addEventListener("pointerdown", this.secondFn, { capture: true, passive: false });
+  }
+
+  grab(id) {
     const node = this.node(CONTROL_BY_ID[id]);
     const r = node.getBoundingClientRect();
     const rect = this.deps.appRect();
     const rec = this.work.controls[id] ?? (this.work.controls[id] = { x: 0.5, y: 0.5, scale: 1 });
     const box = boxScale(rec);
-    this.drag = {
-      id,
-      kind,
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
+    return {
       cx: r.left + r.width / 2 - rect.left,
       cy: r.top + r.height / 2 - rect.top,
       w: r.width,
@@ -1163,20 +1172,58 @@ export class PadEditor {
       by: box.y,
       basePx: this.deps.basePx(id),
     };
+  }
+
+  // 두 손가락 크기(사진 확대처럼): 조작부를 누른 채 다른 손가락을 조작부 · 격자에 대면, 두 손가락 거리 비율만큼 모서리 크기와 같은 규칙으로.
+  onSecond(event) {
+    const d = this.drag;
+    if (!d || event.pointerId === d.pointerId || event.pointerType !== "touch") return;
+    if (d.kind === "pinch") {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (!event.target?.closest?.(".padedit__sel, .padedit__grid")) return;
+    event.preventDefault();
+    event.stopPropagation();
     const win = this.deps.win();
-    // 손잡이·테두리 자체가 포인터를 잡아 두어(손가락이 벗어나도) 다른 요소로 새지 않게 — 리사이징이 늘 시작되게.
-    event.currentTarget?.setPointerCapture?.(event.pointerId);
-    this.moveFn = (e) => this.onMove(e);
-    this.upFn = (e) => this.onUp(e);
-    win.addEventListener("pointermove", this.moveFn, { passive: false });
-    win.addEventListener("pointerup", this.upFn);
-    win.addEventListener("pointercancel", this.upFn);
+    if (this.raf) {
+      win.cancelAnimationFrame(this.raf);
+      this.raf = 0;
+    }
+    const first = { x: this.pending?.x ?? d.startX, y: this.pending?.y ?? d.startY };
+    if (this.pending) this.applyPending();
+    this.commitDrag();
+    this.live = null;
+    this.pending = null;
+    for (const g of this.framesLayer?.querySelectorAll(".padedit__guide") ?? []) g.remove();
+    const second = { x: event.clientX, y: event.clientY };
+    this.drag = {
+      id: d.id,
+      kind: "pinch",
+      pointerId: d.pointerId,
+      startX: first.x,
+      startY: first.y,
+      touches: new Map([[d.pointerId, first], [event.pointerId, second]]),
+      dist0: Math.max(24, Math.hypot(first.x - second.x, first.y - second.y)),
+      ...this.grab(d.id),
+    };
   }
 
   onMove(event) {
-    if (!this.drag || event.pointerId !== this.drag.pointerId) return;
-    event.preventDefault();
-    this.pending = { x: event.clientX, y: event.clientY };
+    if (!this.drag) return;
+    if (this.drag.kind === "pinch") {
+      const at = this.drag.touches.get(event.pointerId);
+      if (!at) return;
+      event.preventDefault();
+      at.x = event.clientX;
+      at.y = event.clientY;
+      this.pending = { x: event.clientX, y: event.clientY };
+    } else {
+      if (event.pointerId !== this.drag.pointerId) return;
+      event.preventDefault();
+      this.pending = { x: event.clientX, y: event.clientY };
+    }
     if (this.raf) return;
     this.raf = this.deps.win().requestAnimationFrame(() => {
       this.raf = 0;
@@ -1205,35 +1252,42 @@ export class PadEditor {
     } else if (d.kind === "resize-x" || d.kind === "resize-y") {
       this.resizeEdge(d, node, rect);
       this.updateBadge(d.id);
+    } else if (d.kind === "pinch") {
+      const [p, q] = [...d.touches.values()];
+      this.scaleBy(d, Math.hypot(p.x - q.x, p.y - q.y) / d.dist0, node, rect);
     } else {
       // 크기: 손잡이를 가운데에서 멀리 끌수록 커진다(모서리 무관·가운데 고정). 기기 픽셀 정수 칸은 skin.effScale 이 반올림.
-      // 가로·세로를 따로 바꾼 조작부는 그 비율 그대로 함께(그림 배율 = 작은 쪽 0.75~2, 상자는 4 까지).
       const r0 = Math.hypot(d.baseW / 2, d.baseH / 2) || 1;
       const now = Math.hypot(this.pending.x - (rect.left + d.cx), this.pending.y - (rect.top + d.cy));
-      const rec = this.work.controls[d.id];
-      if (d.id === "screen" || (d.bx === d.by && d.bx <= SCALE_MAX)) {
-        const target = clampScale(d.scale * now / r0);
-        this.live = { scale: target };
-        if (d.id === "screen") rec.scale = target;
-        else setBox(rec, target, target);
-      } else {
-        const lo = Math.min(d.bx, d.by);
-        const hi = Math.max(d.bx, d.by);
-        const f = Math.max(SCALE_MIN / lo, Math.min(now / r0, SCALE_MAX / lo, STRETCH_MAX / hi));
-        setBox(rec, d.bx * f, d.by * f);
-        this.live = { scale: rec.scale };
-      }
-      if (d.id === "screen") { rec.x = d.cx / rect.w; rec.y = d.cy / rect.h; }
-      this.refreshLook(this.work);
-      if (d.id === "screen") {
-        this.positionScreen(rec, null, rect);
-      } else {
-        const size = this.sizeOf(node);
-        this.placeNode(node, d.cx, d.cy, size.w, size.h, rect);
-      }
-      this.updateBadge(d.id);
+      this.scaleBy(d, now / r0, node, rect);
     }
     this.syncSelectedFrame();
+  }
+
+  // 모서리 · 두 손가락 공용: 시작 크기 × ratio, 가운데 고정. 가로·세로를 따로 바꾼 조작부는 그 비율 그대로 함께(그림 배율 = 작은 쪽 0.75~2, 상자는 4 까지).
+  scaleBy(d, ratio, node, rect) {
+    const rec = this.work.controls[d.id];
+    if (d.id === "screen" || (d.bx === d.by && d.bx <= SCALE_MAX)) {
+      const target = clampScale(d.scale * ratio);
+      this.live = { scale: target };
+      if (d.id === "screen") rec.scale = target;
+      else setBox(rec, target, target);
+    } else {
+      const lo = Math.min(d.bx, d.by);
+      const hi = Math.max(d.bx, d.by);
+      const f = Math.max(SCALE_MIN / lo, Math.min(ratio, SCALE_MAX / lo, STRETCH_MAX / hi));
+      setBox(rec, d.bx * f, d.by * f);
+      this.live = { scale: rec.scale };
+    }
+    if (d.id === "screen") { rec.x = d.cx / rect.w; rec.y = d.cy / rect.h; }
+    this.refreshLook(this.work);
+    if (d.id === "screen") {
+      this.positionScreen(rec, null, rect);
+    } else {
+      const size = this.sizeOf(node);
+      this.placeNode(node, d.cx, d.cy, size.w, size.h, rect);
+    }
+    this.updateBadge(d.id);
   }
 
   // 변 손잡이: 가로만(또는 세로만) 늘이고 줄인다. 모서리처럼 가운데 기준 — 손잡이와 가운데 사이 거리의 두 배가 그 방향 길이.
@@ -1326,16 +1380,17 @@ export class PadEditor {
     const win = this.deps.win();
     if (this.moveFn) win.removeEventListener("pointermove", this.moveFn);
     if (this.upFn) { win.removeEventListener("pointerup", this.upFn); win.removeEventListener("pointercancel", this.upFn); }
+    if (this.secondFn) win.removeEventListener("pointerdown", this.secondFn, { capture: true });
     this.moveFn = null;
     this.upFn = null;
+    this.secondFn = null;
     if (this.raf) { win.cancelAnimationFrame(this.raf); this.raf = 0; }
     this.drag = null;
     this.pending = null;
     this.live = null;
   }
 
-  onUp(event) {
-    if (!this.drag || event.pointerId !== this.drag.pointerId) return;
+  commitDrag() {
     const d = this.drag;
     const rect = this.deps.appRect();
     const rec = this.work.controls[d.id] ?? (this.work.controls[d.id] = {});
@@ -1343,9 +1398,23 @@ export class PadEditor {
       // 변으로 늘이다 화면 끝에 닿으면 화면 안으로 밀려 가운데가 바뀐다 — 그 가운데를 저장.
       rec.x = Math.min(1, Math.max(0, this.live.cx / rect.w));
       rec.y = Math.min(1, Math.max(0, this.live.cy / rect.h));
-    } else if (d.kind === "resize" && this.live) {
+    } else if ((d.kind === "resize" || d.kind === "pinch") && this.live) {
       rec.scale = clampScale(this.live.scale);
     }
+  }
+
+  // 두 손가락 중 하나라도 떼면 크기 조정 끝(남은 손가락은 다시 대야 끌기).
+  onUp(event) {
+    const d = this.drag;
+    if (!d || (d.kind === "pinch" ? !d.touches.has(event.pointerId) : event.pointerId !== d.pointerId)) return;
+    if (d.kind === "pinch" && this.pending) {
+      if (this.raf) {
+        this.deps.win().cancelAnimationFrame(this.raf);
+        this.raf = 0;
+      }
+      this.applyPending();
+    }
+    this.commitDrag();
     this.cleanupDrag();
     for (const g of this.framesLayer?.querySelectorAll(".padedit__guide") ?? []) g.remove();
     this.syncFrames();

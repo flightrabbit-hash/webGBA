@@ -84,7 +84,7 @@
   "web.pad.edit.cancel": "Cancel",
   "web.pad.edit.save": "Save",
   "web.pad.edit.help1": "Select a control to edit.",
-  "web.pad.edit.help2": "Drag to move · corner to resize · edges for width or height · color below.",
+  "web.pad.edit.help2": "Drag to move · corner or two fingers to resize · edges for width or height · color below.",
   "web.pad.edit.set": "Buttons",
   "web.pad.edit.set.game": "Default",
   "web.pad.edit.set.cd": "+C·D",
