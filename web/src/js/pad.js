@@ -248,7 +248,7 @@ export class VirtualPad {
       const box = node.getBoundingClientRect();
       if (box.width < 1 || box.height < 1) continue;
       const margin = keyMargin(box.width, box.height);
-      rects.keys.push({ name: node.dataset.key, box, margin, cx: box.left + box.width / 2, cy: box.top + box.height / 2, dead: node.hasAttribute("data-off") });
+      rects.keys.push({ name: node.dataset.key, box, margin, cx: box.left + box.width / 2, cy: box.top + box.height / 2 });
     }
     const dir = this.root.querySelector("[data-dpad]");
     if (dir) {
@@ -308,11 +308,11 @@ export class VirtualPad {
       if (x < b.left - m || x > b.right + m || y < b.top - m || y > b.bottom + m) continue;
       const dist = Math.hypot(x - key.cx, y - key.cy);
       if (dist < bestDist) {
-        best = key;
+        best = key.name;
         bestDist = dist;
       }
     }
-    return best && !best.dead ? [best.name] : [];
+    return best ? [best] : [];
   }
 
   hit(x, y, owner, contact = null) {

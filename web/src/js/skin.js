@@ -21,7 +21,10 @@ const TOOL_DANGER = new Set(["btnQuit"]);
 
 const KEY_PARTS = { A: "a", B: "b", C: "c", D: "d", L: "l", R: "r", L3: "l3", START: "start", SELECT: "select", RS: "rs", OK: "action", SOFT1: "soft", SOFT2: "soft", CLEAR: "clearKey", N1: "num", N2: "num", N3: "num", N4: "num", N5: "num", N6: "num", N7: "num", N8: "num", N9: "num", STAR: "num", N0: "num", HASH: "num", UP: "num", DOWN: "num", LEFT: "num", RIGHT: "num" };
 const PHONE_PARTS = { OK: "phoneOk", CLEAR: "phoneClear", SOFT1: "num", SOFT2: "num" };
-const KEY_LABELS = { STAR: "*", HASH: "#", UP: "▲", DOWN: "▼", LEFT: "◀", RIGHT: "▶", SOFT1: "-", SOFT2: "-" };
+const KEY_LABELS = { STAR: "*", HASH: "#", UP: "▲", DOWN: "▼", LEFT: "◀", RIGHT: "▶", SOFT1: "L", SOFT2: "R" };
+export const KEY_TONES = [1, 2, 3];
+const KEY_GROUPS = { UP: "kd", DOWN: "kd", LEFT: "kd", RIGHT: "kd", CLEAR: "ko", SOFT1: "ko", SOFT2: "ko", STAR: "kn", HASH: "kn" };
+const keyGroup = (name) => KEY_GROUPS[name] ?? (/^N\d$/.test(name) ? "kn" : null);
 const keyLabel = (name) => KEY_LABELS[name] ?? (/^N\d$/.test(name) ? name.slice(1) : name);
 const STICK_NAMES = { RIGHT: "right", LEFT: "left", UP: "up", DOWN: "down" };
 const LABEL_KEYS = new Set(["A", "B", "C", "D", "L", "R", "L3", "START", "SELECT"]);
@@ -198,6 +201,15 @@ export function keyGroupFaces(faces, light) {
   return out;
 }
 
+export function keyTones(palette, scheme) {
+  const light = typeof document !== "undefined" && document.documentElement.dataset.tone === "light";
+  const [ss, dir] = keyGroupFaces([palette.ab, palette.cd, palette.rs], light);
+  const tint = (hue, t) => PX.mixColor(palette.sh, hue, t);
+  if (scheme === 2) return { kd: dir, kn: palette.sh, ko: ss };
+  if (scheme === 3) return { kd: tint(dir, 0.45), kn: tint(palette.ab, 0.28), ko: PX.mixColor(palette.sh, palette.outline, 0.3) };
+  return { kd: tint(dir, 0.45), kn: palette.sh, ko: tint(ss, 0.45) };
+}
+
 function uiColors(p) {
   const style = getComputedStyle(document.documentElement);
   const read = (name) => hexOf(style.getPropertyValue(name));
@@ -250,7 +262,7 @@ export class Skin {
     this.icon = 2;
     this.mode = "stick";
     this.keyFit = null;
-    this.softText = null;
+    this.keyTone = 0;
     this.down = new Set();
     this.stickState = { x: 0, y: 0, active: false, dirs: [] };
     this.tools = new Map();
@@ -418,7 +430,9 @@ export class Skin {
     const tall = fit ? fit.tall : st?.y > 1 ? st.y : 1;
     // 둥근 사각형 부품은 칸 수를 늘려 그리고(픽셀 그대로), 둥근 A·B·C·D 는 그림을 가운데 두고 상자만 넓힌다.
     const round = part === "a" || part === "b" || part === "c" || part === "d";
-    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? this.softText?.[name] ?? "", state, scale, palette: this.paletteFor(part, name), ...(round ? {} : { wide, tall }) });
+    const tone = fit && this.keyTone ? keyGroup(name) : null;
+    const palette = tone ? PX.recolorRoles(this.palette, keyTones(this.palette, this.keyTone)) : this.paletteFor(part, name);
+    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? "", state, scale, palette, ...(tone ? { tone } : {}), ...(round ? {} : { wide, tall }) });
     this.paint(host, render, round ? { minW: Math.round(render.width * wide), minH: Math.round(render.height * tall) } : {});
   }
 
@@ -428,12 +442,11 @@ export class Skin {
     return { part: PHONE_PARTS[name] ?? "num", wide: fit.w / PX.SIZES.num.w, tall: fit.h / PX.SIZES.num.h };
   }
 
-  setSoftText(map) {
-    const next = map ? { SOFT1: map.SOFT1 ?? "", SOFT2: map.SOFT2 ?? "" } : null;
-    if (JSON.stringify(next) === JSON.stringify(this.softText)) return;
-    this.softText = next;
-    this.drawKey("SOFT1");
-    this.drawKey("SOFT2");
+  setKeyTone(scheme) {
+    const next = KEY_TONES.includes(scheme) ? scheme : 0;
+    if (next === this.keyTone) return;
+    this.keyTone = next;
+    for (const name of Object.keys(KEY_PARTS)) this.drawKey(name);
   }
 
   drawDir() {

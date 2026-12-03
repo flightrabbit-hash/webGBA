@@ -723,6 +723,7 @@ const padCode = (name) => `Pad:${name}`;
 // C·D 는 c·d role 을 정의한 게임에서만 A·B 위에(키보드 기본 C·I / V·U — ROLE_KEYS). l2·r2·extra 는 터치 자리가 아직 없음(키보드·게임패드만).
 const EXTRA_PAD = ["C", "D"];
 const TOUCH_SLOT = { a: "A", b: "B", c: "C", d: "D", l: "L", r: "R", l3: "L3", start: "START", select: "SELECT", up: "UP", down: "DOWN", left: "LEFT", right: "RIGHT", ok: "OK", soft1: "SOFT1", soft2: "SOFT2", clear: "CLEAR", num1: "N1", num2: "N2", num3: "N3", num4: "N4", num5: "N5", num6: "N6", num7: "N7", num8: "N8", num9: "N9", star: "STAR", num0: "N0", hash: "HASH", back: "BACK", menu: "MENU" };
+const PHONE_SLOTS = new Set(["UP", "DOWN", "LEFT", "RIGHT", "OK", "SOFT1", "SOFT2", "CLEAR", "N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "STAR", "N0", "HASH"]);
 const MOBILE_SIDE = 16;
 const MOBILE_SCREEN_MIN = 0.5;
 const mobileDrop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--mobile-drop")) || 0;
@@ -768,7 +769,7 @@ function keyTable() {
   const keys = userKeys();
   for (const b of state.input.buttons) {
     const slot = TOUCH_SLOT[b.role];
-    if (slot && b.touch !== "hide") keys[b.id] = [...(keys[b.id] ?? []), padCode(slot)];
+    if (slot && (b.touch !== "hide" || (state.mobile && PHONE_SLOTS.has(slot)))) keys[b.id] = [...(keys[b.id] ?? []), padCode(slot)];
   }
   keys.RS = [...(keys.RS ?? []), padCode("RS")];
   return keys;
@@ -1132,11 +1133,10 @@ function applyDirInput() {
   if (document.documentElement.dataset.ready) layout();
 }
 
-const SOFT_KEY_TEXT = "dash";
+const KEY_TONE = 1;
 
-function applySoftText() {
-  const named = (state.prefs.softKeyText ?? SOFT_KEY_TEXT) === "name";
-  skin.setSoftText(named ? { SOFT1: t("web.pad.softL"), SOFT2: t("web.pad.softR") } : null);
+function applyKeyTone() {
+  skin.setKeyTone(state.prefs.keyTone ?? KEY_TONE);
 }
 
 function applyPlayerPrefs() {
@@ -1253,6 +1253,7 @@ const KEYPAD_EDGE = 6;
 const KEYPAD_SPACE = 2;
 const keyGapCells = (k, dpr) => Math.max(1, Math.ceil((KEYPAD_SPACE * dpr) / k - 1e-6));
 const phoneRows = (keyH, gap) => 7 * (keyH + BUTTON_DROP) + 6 * gap + KEYPAD_GAP;
+const sideRows = (keyH, gap) => 6 * (keyH + BUTTON_DROP) + 5 * gap + KEYPAD_GAP;
 const keypadArt = () => {
   const { num, action } = PX_SIZES;
   return { w: Math.max(num.w * 3 + KEYPAD_GAP * 2, action.w), h: (num.h + BUTTON_DROP) * 4 + action.h + BUTTON_DROP + KEYPAD_GAP * 5 };
@@ -1304,19 +1305,10 @@ function toolPlan(side, dpr) {
 
 const toolSideMin = () => TOOL_MIN * 2 + TOOL_GAP + TOOL_PAD * 2;
 
-const PHONE_TOOLS = "menu";
-const PHONE_COL_MIN = 280;
-
-function phoneTools(width, dpr) {
-  const rightIds = TOOL_RIGHT_ORDER.filter((id) => !$(id).hidden);
-  const files = [el.btnOpen, el.btnLibrary, el.btnSaves, el.btnQuit].filter((node) => !node.hidden).length;
-  const quick = el.btnQuick.hidden ? 0 : 1;
-  const count = (inline) => rightIds.length + quick + (inline ? files : 1);
-  const fit = (n) => Math.min(skin.px(2), Math.floor(((width - TOOL_PAD * 2 - (n - 1) * TOOL_GAP) / (TOOL_ART.w * n)) * dpr)) / dpr;
-  const inline = (state.prefs.phoneTools ?? PHONE_TOOLS) === "right" && TOOL_ART.w * fit(count(true)) >= TOOL_MIN;
-  const size = fit(count(inline));
-  return { slots: inline ? 0 : rightIds.length, size, h: TOOL_TOP + TOOL_ART.h * size };
-}
+const PHONE_COL_MIN = 200;
+const PHONE_STICK_SIDE = 12;
+const PHONE_STICK_SHARE = 0.22;
+const toolRowW = (n, size) => TOOL_PAD * 2 + n * TOOL_ART.w * size + (n - 1) * TOOL_GAP;
 
 // 화면 필터 패널(설계 38절): 우측 Dock 폭 = 화면 폭 40%(20px 단위, 320~400px), 하단 Dock 최소 높이 = 화면 높이 45%
 const FP_GAP = 8;
@@ -1464,6 +1456,7 @@ function layout() {
   let fitKeys = null;
   if (body.hasAttribute("data-phonepad") !== phone) body.toggleAttribute("data-phonepad", phone);
   state.phonePad = phone;
+  state.phoneDirKeys = phone && !landscape;
   const keypad = keypadArt();
   const four = !mobile && Boolean(state.extra);
   const rs = !mobile && el.pad.hasAttribute("data-rs");
@@ -1535,33 +1528,52 @@ function layout() {
     placeTools("all");
     root.setProperty("--side", "0px");
   } else if (phone && landscape) {
-    const minCol = Math.min(PHONE_COL_MIN, innerW / 2);
-    sw = Math.floor(Math.max(120, Math.min(innerW - sideEdge - minCol, ((innerH - edge * 2) * aw) / ah)));
+    const rightIds = TOOL_RIGHT_ORDER.filter((id) => !$(id).hidden);
+    const leftCount = el.btnQuick.hidden ? 1 : 2;
+    let size = skin.px(2) / dpr;
+    const toolsH = () => TOOL_TOP + TOOL_ART.h * size;
+    const stickMax = Math.min(innerH - toolsH() - KEYPAD_EDGE * 2, innerW * PHONE_STICK_SHARE);
+    let stick = 0;
+    if (parts.dir) {
+      for (let k = skin.px(ART_REF); k >= skin.px(1); k--) {
+        if (ART.stick * (k / dpr) <= stickMax || k === skin.px(1)) {
+          stick = k / dpr;
+          break;
+        }
+      }
+    }
+    const leftW = Math.ceil(Math.max(stick ? ART.stick * stick + PHONE_STICK_SIDE * 2 : 0, toolRowW(leftCount, size)));
+    sw = Math.floor(Math.max(120, Math.min(innerW - leftW - sideEdge - PHONE_COL_MIN, ((innerH - edge * 2) * aw) / ah)));
     sh = Math.floor((sw * ah) / aw);
-    const colW = innerW - sw - sideEdge;
-    const tools = phoneTools(colW, dpr);
-    placeTools(tools.slots);
-    toolSize = tools.size;
+    const colW = innerW - leftW - sw - sideEdge;
+    while (size > skin.px(1) / dpr && toolRowW(rightIds.length, size) > colW) size = (Math.round(size * dpr) - 1) / dpr;
+    placeTools(rightIds.length);
+    toolSize = size;
     const across = Math.floor(colW * dpr);
     const room = across - Math.round(KEYPAD_EDGE * dpr) * 2;
-    const high = innerH - tools.h - KEYPAD_EDGE * 2;
+    const high = innerH - toolsH() - KEYPAD_EDGE * 2;
     const plan = (u) => {
       const k = Math.round(u * dpr);
       const g = keyGapCells(k, dpr);
       const keyW = Math.floor((room - g * 2 * k) / (3 * k));
-      return { k, g, keyW, fits: keyW >= PX_SIZES.num.w && (phoneRows(PX_SIZES.num.h, g) * k) / dpr <= high };
+      return { k, g, keyW, fits: keyW >= PX_SIZES.num.w && (sideRows(PX_SIZES.num.h, g) * k) / dpr <= high };
     };
     let p;
     [art, p] = pickScale(ART_REF, plan, (q) => q.fits);
     const rows = Math.floor((high * dpr) / p.k);
     const keyW = Math.max(PX_SIZES.num.w, p.keyW);
-    const keyH = clamp(Math.floor((rows - phoneRows(0, p.g)) / 7), PX_SIZES.num.h, PX_SIZES.num.h * 2);
+    const keyH = clamp(Math.floor((rows - sideRows(0, p.g)) / 6), PX_SIZES.num.h, PX_SIZES.num.h * 2);
     fitKeys = { mode: "phone", w: keyW, h: keyH, g: p.g };
     const left = Math.max(0, Math.floor((across - (3 * keyW + 2 * p.g) * p.k) / 2));
+    dirArt = stick || art;
+    nudge(0, skin.px(art) / dpr, dirArt);
+    root.setProperty("--band-shift", `${toolsH() / 2}px`);
+    root.setProperty("--phone-left", `${leftW}px`);
     root.setProperty("--phone-stage-w", `${sw + sideEdge}px`);
     root.setProperty("--phone-key-w", `${(keyW * p.k) / dpr}px`);
     root.setProperty("--phone-gap", `${(p.g * p.k) / dpr}px`);
     root.setProperty("--phone-split", `${(KEYPAD_GAP * p.k) / dpr}px`);
+    root.setProperty("--phone-soft2-x", `${(left + 2 * (keyW + p.g) * p.k) / dpr}px`);
     root.setProperty("--pad-top", `${KEYPAD_EDGE}px`);
     root.setProperty("--pad-bottom", `${KEYPAD_EDGE}px`);
     root.setProperty("--pad-side", `${left / dpr}px`);
@@ -5298,7 +5310,6 @@ async function setLang(id) {
   savePrefs({ lang: id });
   await i18n.use(id);
   skin.setLabels(slotTexts(state.input));
-  applySoftText();
   context.quotaText = t("web.quota");
   state.boardFont = null;
   queueBoard();
@@ -5453,7 +5464,7 @@ function renderSettings() {
         applyTheme(mode);
         renderSheet();
       }),
-      state.phonePad
+      state.phoneDirKeys
         ? null
         : selectField(t("web.dirInput"), t("web.dirInput.note"), DIR_MODES.map((value) => ({ value, label: t(`web.dirInput.${value}`) })), DIR_MODES.includes(p.dirInput) ? p.dirInput : "stick", (value) => {
             savePrefs({ dirInput: value });
@@ -6627,7 +6638,7 @@ async function boot() {
   player.setKeys(keyTable());
   applyPlayerPrefs();
   applyDirInput();
-  applySoftText();
+  applyKeyTone();
   initPadEditor();
   wire();
   layout();

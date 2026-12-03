@@ -109,8 +109,6 @@
   "web.pad.ctl.keypad": "キーパッド",
   "web.pad.ctl.soft1": "ソフト L",
   "web.pad.ctl.soft2": "ソフト R",
-  "web.pad.softL": "◀ ソフト",
-  "web.pad.softR": "ソフト ▶",
   "web.pad.ctl.screen": "ゲーム画面",
   "web.pad.ctl.named": "{name}（{label}）",
   "web.padCombo": "A・B 同時押し",
