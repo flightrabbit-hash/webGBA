@@ -14,6 +14,8 @@ export const SNAP_TOL = 6;
 // colorKeys = 색을 거는 part(없으면 keys), colorDefault = 자동 색의 색 고르기 id. screen 은 게임 화면(색 없음).
 // sig: false = 레이아웃 키(signature)에 넣지 않는 조작부 — 소프트 키("-" 알약, .wmba 의 soft1·soft2 = 휴대폰 왼쪽·오른쪽
 // 소프트 키)는 숫자 키패드에 딸린 키라 키패드 집합 키("dir,keypad")를 그대로 두고 따로 옮기기·크기·색만 한다.
+// phone: "landscape" = 가로 피처폰 키패드(data-phonepad)에서만 따로인 조작부 — CLR 은 가로에서 스틱 칸 위에 놓여 키패드와 떨어져 있다
+// (세로는 키패드 7줄 안 ". ▼ CLR" 칸이라 키패드에 묶임). 키패드 keys 의 UP·LEFT·RIGHT·DOWN = 세로 피처폰 키패드 안 방향 키.
 export const CONTROLS = [
   { id: "dir", sel: "[data-dpad]", keys: ["dir"], colorDefault: "button" },
   { id: "a", sel: ".key--a", keys: ["A"], colorDefault: "accent" },
@@ -26,14 +28,22 @@ export const CONTROLS = [
   { id: "L3", sel: ".key--l3", keys: ["L3"], colorDefault: "button" },
   { id: "START", sel: ".key--start", keys: ["START"], colorDefault: "pill" },
   { id: "SELECT", sel: ".key--select", keys: ["SELECT"], colorDefault: "pill" },
-  { id: "keypad", sel: ".keypad", keys: ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "STAR", "N0", "HASH", "CLEAR", "OK"], colorDefault: "button" },
+  { id: "keypad", sel: ".keypad", keys: ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "STAR", "N0", "HASH", "CLEAR", "OK", "UP", "LEFT", "RIGHT", "DOWN"], colorDefault: "button" },
   { id: "soft1", sel: ".key--soft1", keys: ["SOFT1"], colorDefault: "pill", sig: false },
   { id: "soft2", sel: ".key--soft2", keys: ["SOFT2"], colorDefault: "pill", sig: false },
+  { id: "clr", sel: '.keypad [data-key="CLEAR"]', keys: ["CLEAR"], colorDefault: "button", sig: false, phone: "landscape" },
   { id: "screen", sel: ".stage", keys: [], color: false },
 ];
 export const CONTROL_BY_ID = Object.fromEntries(CONTROLS.map((c) => [c.id, c]));
 const SOFT_IDS = ["soft1", "soft2"];
-const KEYPAD_INLINE = ["--keypad-gap", "column-gap", "grid-template-columns"]; // 키패드 자유 비율 간격(keypadGap)
+// 피처폰 키패드는 게임이 안 쓰는 키도 자리 그대로 흐리게 보인다(W1) — 따로 옮기는 소프트 키·CLR 은 그때도 조작부.
+const DIM_IDS = new Set(["soft1", "soft2", "clr"]);
+const KEYPAD_INLINE = ["--keypad-gap", "column-gap", "row-gap", "grid-template-columns"]; // 키패드 자유 비율 간격(keypadGap)
+// 피처폰 키패드 줄 수(web.css data-phonepad): 세로 = 소프트·▲ / ◀ OK ▶ / ▼ CLR / 숫자 4줄, 가로 = OK / 숫자 4줄(CLR 은 따로).
+export const PHONE_ROWS = { portrait: 7, landscape: 5 };
+// 0.14.2 에 wmba 직접 배치는 옛 배치(스틱 + 키패드, 레이아웃 키 "dir,keypad")로 저장됐다. 피처폰 키패드 직접 배치는 키에 "phone" 이 붙어
+// 따로 저장된다. "new" = 옛 저장은 지우지 않고 wmba 에 쓰지 않음(피처폰 키패드 기본 배치에서 다시), "keep" = 그 방향에 옛 저장이 있으면 옛 배치 그대로.
+export const PHONE_OLD_LAYOUT = "new";
 
 export const orientationKey = (landscape) => (landscape ? "landscape" : "portrait");
 
@@ -153,6 +163,18 @@ export function keypadGaps({ unit, keyUnit, box, stretch }) {
   const baseH = (4 * (SIZES.num.h + extra) + lastBase + extra + 5 * KEYPAD_GAP) * unit;
   // key = 칸 폭 — 칸을 이 폭으로 고정해 두 칸에 걸친 OK 가 반올림으로 1px 넓어도 칸이 벌어지지 않게(간격 쪽으로 넘침).
   return { key: keyW, col: Math.max(0, (baseW * box.x - 3 * keyW) / 2), row: Math.max(0, (baseH * box.y - 4 * numH - lastH) / 5) };
+}
+
+// 피처폰 키패드(data-phonepad, 타일 키)용: 키 = fit 칸 수(skin.keyFit w·h)를 상자 배(box)만큼 늘리되 실제 그림 배율(keyUnit, 기기 픽셀 정수로
+// 반올림된 값)로 나눠 목표 상자를 넘지 않게 내림(tileCells — skin 타일과 같은 식), 남는 길이를 간격이 채운다. 간격은 기본 틈(gap) 아래로 줄지 않는다.
+// 그래서 상자 = 기본 상자 × box(그림 배율이 바뀌어도 — 가로 100% 로 맞춘 뒤 세로를 바꿔도 가로 그대로). rows = PHONE_ROWS, 3칸.
+export const tileCells = (base, stretch) => (stretch > 1 ? Math.max(base, Math.floor(base * stretch + 1e-6)) : base);
+export function phoneKeypadGaps({ unit, keyUnit, fit, rows, gap, box }) {
+  const keyW = tileCells(fit.w, (box.x * unit) / keyUnit) * keyUnit;
+  const keyH = tileCells(fit.h, (box.y * unit) / keyUnit) * keyUnit;
+  const baseW = 3 * fit.w * unit + 2 * gap;
+  const baseH = rows * fit.h * unit + (rows - 1) * gap;
+  return { key: keyW, col: Math.max(gap, (baseW * box.x - 3 * keyW) / 2), row: Math.max(gap, (baseH * box.y - rows * keyH) / (rows - 1)) };
 }
 
 // 겹친 조작부 떼어 놓기("크게" 배치). items = [{ x, y, w, h, shape }] 가운데·크기(px, 움직임), fixed = 움직이지 않는 것(게임 화면).
@@ -398,11 +420,40 @@ export class PadEditor {
   }
 
   // 지금 방향에 자유 배치를 적용할지. custom = 이 게임 집합의 저장된 방향만, big = 항상(프리셋).
+  // 피처폰 키패드는 기본 배치가 이미 남은 칸을 가득 채운 크기라 "크게" = 기본 배치(키우면 화면 · 서로와 겹쳐 다시 줄어든다).
   freeActive(landscape) {
     const place = this.placement();
-    if (place === "big") return true;
+    if (place === "big") return !this.phone();
     if (place === "custom") return this.editing || hasLayout(this.layout(), landscape, this.currentSig());
     return false;
+  }
+
+  // 피처폰 키패드(.wmba, main layout 이 body[data-phonepad] 를 켬) — 게임 화면 · 직접 배치 편집 · 직접 배치 모두 같은 키패드.
+  phone() {
+    return this.deps.body.hasAttribute("data-phonepad");
+  }
+
+  // 그 조작부를 지금 따로 다루는지(가로 피처폰의 CLR 만 조건부).
+  active(c) {
+    return c.phone !== "landscape" || (this.phone() && this.deps.landscape());
+  }
+
+  // 배율 · 색 · 늘림을 거는 키. CLR 을 따로 다룰 때는 키패드에서 뺀다(키패드 크기 · 색이 CLR 에 번지지 않게).
+  keysOf(c) {
+    return c.id === "keypad" && this.active(CONTROL_BY_ID.clr) ? c.keys.filter((k) => k !== "CLEAR") : c.keys;
+  }
+
+  // 자리 · 테두리를 다룰 만큼 보이는지. 안 쓰는 키(data-off)는 숨지만, 피처폰 키패드의 소프트 키 · CLR 은 흐리게 보인다.
+  shown(c, node) {
+    if (!node || node.hidden || !this.active(c)) return false;
+    return !node.hasAttribute("data-off") || (this.phone() && DIM_IDS.has(c.id));
+  }
+
+  // PHONE_OLD_LAYOUT "keep": 직접 배치이고 이 방향에 0.14.2 옛 wmba 저장(스틱 + 키패드 "dir,keypad")이 있으면 피처폰 키패드를 끈다.
+  keepsOld(landscape) {
+    if (PHONE_OLD_LAYOUT !== "keep" || !this.deps || this.placement() !== "custom") return false;
+    const dir = !this.deps.el().dpad.hasAttribute("data-off");
+    return hasLayout(this.layout(), landscape, layoutSignature(dir ? ["dir", "keypad"] : ["keypad"]));
   }
 
   // layout() 끝에서 호출. 자유 배치가 아니면 skin override 를 비우고 자유 CSS 를 끄고 끝낸다.
@@ -431,25 +482,37 @@ export class PadEditor {
 
   // 모델 → skin 배율·색·늘림 override 묶음. 색 id → 지금 테마 hex.
   overridesFromWork(model) {
-    const palette = this.deps.skin().palette;
+    const skin = this.deps.skin();
+    const palette = skin.palette;
     const scaleMul = {};
     const colorHex = {};
     const stretch = {};
+    const phone = this.phone();
     for (const c of CONTROLS) {
-      if (c.id === "screen") continue;
+      if (c.id === "screen" || !this.active(c)) continue;
       const rec = model.controls?.[c.id];
       if (!rec) continue;
-      if (rec.scale && rec.scale !== 1) for (const k of c.keys) scaleMul[k] = rec.scale;
+      const keys = this.keysOf(c);
+      if (rec.scale && rec.scale !== 1) for (const k of keys) scaleMul[k] = rec.scale;
       if (isStretched(rec)) {
-        const st = stretchOf(rec);
-        for (const k of c.keys) stretch[k] = st;
+        const st = phone && c.id !== "dir" ? this.tileStretch(rec) : stretchOf(rec);
+        for (const k of keys) stretch[k] = st;
       }
       if (c.color !== false && rec.color) {
         const hex = colorHexOf(palette, rec.color);
-        if (hex) for (const k of c.colorKeys ?? c.keys) colorHex[k] = hex;
+        if (hex) for (const k of c.colorKeys ?? keys) colorHex[k] = hex;
       }
     }
     return { scaleMul, colorHex, stretch };
+  }
+
+  // 피처폰 타일 키의 늘림 배 = 상자 배 ÷ 실제 그림 배율(skin.effScale 과 같은 기기 픽셀 반올림) — 칸 수는 skin · phoneKeypadGaps 가 tileCells 로 내림.
+  tileStretch(rec) {
+    const skin = this.deps.skin();
+    const box = boxScale(rec);
+    const px = skin.px(skin.art);
+    const eff = rec.scale && rec.scale !== 1 ? Math.max(1, Math.round(px * rec.scale)) / px : 1;
+    return { x: box.x / eff, y: box.y / eff };
   }
 
   // skin 에 배율·색·늘림을 넘기고 키패드 칸 간격을 맞춘다(자리는 건드리지 않음).
@@ -471,8 +534,22 @@ export class PadEditor {
     }
     const skin = this.deps.skin();
     const dpr = skin.dpr || 1;
-    const gaps = keypadGaps({ unit: skin.px(skin.art) / dpr, keyUnit: skin.effScale("N1", skin.art) / dpr, box: boxScale(rec), stretch: stretchOf(rec) });
+    const unit = skin.px(skin.art) / dpr;
+    const keyUnit = skin.effScale("N1", skin.art) / dpr;
     const px = (v) => `${Math.floor(v * dpr + 0.001) / dpr}px`;
+    if (this.phone() && skin.keyFit) {
+      const doc = this.deps.doc();
+      const gap = parseFloat(this.deps.win().getComputedStyle(doc.documentElement).getPropertyValue("--phone-gap")) || 0;
+      const rows = PHONE_ROWS[orientationKey(this.deps.landscape())];
+      const phone = phoneKeypadGaps({ unit, keyUnit, fit: skin.keyFit, rows, gap, box: boxScale(rec) });
+      node.style.removeProperty("--keypad-gap");
+      node.style.columnGap = px(phone.col);
+      node.style.rowGap = px(phone.row);
+      node.style.gridTemplateColumns = `repeat(3, ${px(phone.key)})`;
+      return;
+    }
+    const gaps = keypadGaps({ unit, keyUnit, box: boxScale(rec), stretch: stretchOf(rec) });
+    node.style.removeProperty("row-gap");
     node.style.setProperty("--keypad-gap", px(gaps.row));
     node.style.columnGap = px(gaps.col);
     node.style.gridTemplateColumns = `repeat(3, ${px(gaps.key)})`;
@@ -490,7 +567,11 @@ export class PadEditor {
     const defaults = () => (this.defaultsCache ??= this.captureDefaults());
     for (const c of CONTROLS) {
       const node = this.node(c);
-      if (!node || node.hidden || node.hasAttribute("data-off")) continue;
+      if (node && !this.active(c)) {
+        for (const v of ["position", "left", "top", "translate"]) node.style.removeProperty(v);
+        continue;
+      }
+      if (!this.shown(c, node)) continue;
       const rec = model.controls?.[c.id];
       const whole = Number.isFinite(rec?.x) && Number.isFinite(rec?.y);
       if (c.id === "screen") {
@@ -551,6 +632,7 @@ export class PadEditor {
   }
 
   // 그 게임이 보여 주는 편집 대상(화면 제외)으로 레이아웃 signature. display:none(미정의 C·D·RS) 은 제외.
+  // 피처폰 키패드는 "phone" 을 더한다(세로 "keypad,phone" · 가로 "dir,keypad,phone") — 옛 배치(스틱 + 키패드) 저장과 섞이지 않게.
   currentSig() {
     const ids = [];
     for (const c of CONTROLS) {
@@ -558,6 +640,7 @@ export class PadEditor {
       const node = this.node(c);
       if (node && !node.hidden && !node.hasAttribute("data-off") && node.offsetParent !== null) ids.push(c.id);
     }
+    if (this.phone()) ids.push("phone");
     return layoutSignature(ids);
   }
 
@@ -627,7 +710,7 @@ export class PadEditor {
     for (const c of CONTROLS) {
       // 화면 기본 가운데는 실제 게임 화면(.screen) 기준 — 넓은 stage 영역이 아닌 화면이 있는 자리.
       const node = c.id === "screen" ? (this.deps.el().screen ?? this.node(c)) : this.node(c);
-      if (!node || node.hidden || node.hasAttribute("data-off")) continue;
+      if (!this.shown(c, node)) continue;
       const r = node.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) continue;
       const cx = (r.left + r.width / 2 - rect.left) / rect.w;
@@ -748,7 +831,6 @@ export class PadEditor {
 
   startEdit(landscape) {
     if (this.editing || !this.canEdit(landscape)) return;
-    this.deps.beforeEdit?.();
     this.orient = orientationKey(landscape);
     this.setKind = "game";
     this.sig = this.currentSig();
@@ -920,7 +1002,7 @@ export class PadEditor {
     const doc = this.deps.doc();
     for (const c of CONTROLS) {
       const node = this.node(c);
-      const visible = node && !node.hidden && !node.hasAttribute("data-off") && this.work.controls[c.id];
+      const visible = this.shown(c, node) && this.work.controls[c.id];
       let f = this.frames.get(c.id);
       if (!visible) {
         f?.box.remove();
@@ -1262,7 +1344,19 @@ export class PadEditor {
       const now = Math.hypot(this.pending.x - (rect.left + d.cx), this.pending.y - (rect.top + d.cy));
       this.scaleBy(d, now / r0, node, rect);
     }
+    if (d.id === "keypad") this.placeClr(rect);
     this.syncSelectedFrame();
+  }
+
+  // 가로 피처폰의 CLR 은 키패드 안 노드라(절대 위치 기준 = 키패드) 키패드를 옮기거나 키우면 함께 밀린다 — 제 자리로 다시 놓는다.
+  placeClr(rect) {
+    const c = CONTROL_BY_ID.clr;
+    const node = this.node(c);
+    const rec = this.work?.controls?.clr;
+    if (!this.shown(c, node) || !Number.isFinite(rec?.x) || !Number.isFinite(rec?.y)) return;
+    const size = this.sizeOf(node);
+    const { cx, cy } = clampCenter(rec.x * rect.w, rec.y * rect.h, size.w, size.h, rect.w, rect.h);
+    this.placeNode(node, cx, cy, size.w, size.h, rect);
   }
 
   // 모서리 · 두 손가락 공용: 시작 크기 × ratio, 가운데 고정. 가로·세로를 따로 바꾼 조작부는 그 비율 그대로 함께(그림 배율 = 작은 쪽 0.75~2, 상자는 4 까지).
@@ -1341,7 +1435,7 @@ export class PadEditor {
     for (const c of CONTROLS) {
       if (c.id === skipId) continue;
       const node = this.node(c);
-      if (!node || node.hidden || node.hasAttribute("data-off") || !this.work.controls[c.id]) continue;
+      if (!this.shown(c, node) || !this.work.controls[c.id]) continue;
       const r = node.getBoundingClientRect();
       out.push({
         cx: r.left + r.width / 2 - rect.left,

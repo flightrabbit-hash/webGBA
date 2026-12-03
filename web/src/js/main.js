@@ -979,11 +979,6 @@ function initPadEditor() {
     clearScreenInline: () => clearScreenFree(),
     forceSet: (kind) => padEditForceSet(kind),
     ctlName: (id) => padCtlName(id),
-    beforeEdit: () => {
-      if (!state.phonePad) return;
-      state.phoneOff = true;
-      layout();
-    },
   });
 }
 
@@ -1485,8 +1480,9 @@ function layout() {
   const icon = 2;
   const face = landscape ? FACE.landscape : FACE.portrait;
   const mobile = Boolean(state.mobile);
-  if (padEditor.editing) state.phoneOff = false;
-  const phone = padOn && !overlay && mobile && !(landscape && (boardOpen || fpDock)) && !padEditor.freeActive(landscape) && !padEditor.editing && !state.phoneOff;
+  // 피처폰 키패드는 직접 배치 · 편집에서도 그대로(사용자 12-04: 직접 설정에 새 키패드가 아니라 스틱이 보임). 편집의 "키패드" 집합 = wmba 배치.
+  const phoneKeys = mobile || (padEditor.editing && padEditor.setKind === "keypad");
+  const phone = padOn && !overlay && phoneKeys && !(landscape && (boardOpen || fpDock)) && !padEditor.keepsOld(landscape);
   let fitKeys = null;
   if (body.hasAttribute("data-phonepad") !== phone) body.toggleAttribute("data-phonepad", phone);
   state.phonePad = phone;

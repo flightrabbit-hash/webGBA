@@ -7,6 +7,7 @@ import {
   normalizeLayout, hasLayout, orientationKey, clampScale, scalePercent, scaleStep,
   clampCenter, snapCenter, colorChoices, colorHexOf, activeColorId, CONTROL_BY_ID,
   layoutSignature, CONTROLS, PadEditor, boxScale, stretchOf, setBox, sizeText, isStretched, STRETCH_MAX, separate,
+  phoneKeypadGaps, PHONE_ROWS, PHONE_OLD_LAYOUT,
 } from "../src/js/pad-editor.js";
 import * as PX from "../src/js/pixel-ui.js";
 import { comboZone, comboHit, keyMargin } from "../src/js/pad.js";
@@ -350,4 +351,96 @@ test("skin.stick coalesces redraw to one per frame, state immediate", async () =
   assert.equal(cbs.length, 2);
   cbs[1]();
   assert.equal(draws, 2);
+});
+
+// 피처폰 키패드(.wmba, body[data-phonepad]) 직접 배치(0.14.3): 편집 · 직접 배치도 게임 화면과 같은 피처폰 키패드.
+test("phone keypad controls: keypad carries portrait dir keys, CLR apart only in landscape phone, old layout not reused", () => {
+  for (const k of ["UP", "LEFT", "RIGHT", "DOWN", "CLEAR", "OK", "N0"]) assert.ok(CONTROL_BY_ID.keypad.keys.includes(k), k);
+  assert.deepEqual(CONTROL_BY_ID.clr.keys, ["CLEAR"]);
+  assert.equal(CONTROL_BY_ID.clr.sig, false);
+  assert.equal(CONTROL_BY_ID.clr.phone, "landscape");
+  assert.deepEqual(PHONE_ROWS, { portrait: 7, landscape: 5 });
+  assert.equal(PHONE_OLD_LAYOUT, "new");
+  // 예전 저장에 없던 clr 도 정리 대상(모르는 값만 버림)
+  const out = normalizeLayout({ "dir,keypad,phone": { landscape: { controls: { clr: { x: 0.1, y: 0.2, scale: 1.5, color: "accent" } } } } });
+  assert.deepEqual(out["dir,keypad,phone"].landscape.controls.clr, { x: 0.1, y: 0.2, scale: 1.5, color: "accent" });
+});
+
+test("phoneKeypadGaps: same ratio = phone gap · stretch = key cells (floored, real art scale), gaps fill the box exactly", () => {
+  const fit = { w: 40, h: 14 };
+  const unit = 3;
+  const gap = 2;
+  const plain = phoneKeypadGaps({ unit, keyUnit: unit, fit, rows: 7, gap, box: { x: 1, y: 1 } });
+  assert.equal(plain.key, fit.w * unit);
+  assert.ok(Math.abs(plain.col - gap) < 1e-9 && Math.abs(plain.row - gap) < 1e-9);
+  const baseW = 3 * fit.w * unit + 2 * gap;
+  const baseH = 5 * fit.h * unit + 4 * gap;
+  const width = (g) => 3 * g.key + 2 * g.col;
+  const wide = phoneKeypadGaps({ unit, keyUnit: unit, fit, rows: 5, gap, box: { x: 2, y: 1 } });
+  assert.equal(wide.key, 80 * unit);
+  assert.ok(Math.abs(width(wide) - baseW * 2) < 1e-9, "box width = base × 2");
+  // 그림 배율이 기기 픽셀 반올림으로 커져도(배율 0.75 → 실제 7/9) 상자 = 기본 × box — 키를 내림해 넘치지 않게.
+  const big = phoneKeypadGaps({ unit, keyUnit: 7 / 3, fit, rows: 5, gap, box: { x: 844 / baseW, y: 0.75 } });
+  assert.ok(Math.abs(width(big) - 844) < 1e-9 && big.col >= gap, `width ${width(big)} col ${big.col}`);
+  // 같은 가로 상자에서 그림 배율이 바뀌어도(세로만 늘려 배율 1) 가로는 그대로
+  const after = phoneKeypadGaps({ unit, keyUnit: unit, fit, rows: 5, gap, box: { x: 844 / baseW, y: 1.2 } });
+  assert.ok(Math.abs(width(after) - 844) < 1e-9, `width ${width(after)}`);
+  const tall = phoneKeypadGaps({ unit, keyUnit: unit, fit, rows: 5, gap, box: { x: 1, y: 1.5 } });
+  assert.ok(Math.abs(5 * 21 * unit + 4 * tall.row - baseH * 1.5) < 1e-9, "box height = base × 1.5 (key 14 → 21 cells)");
+  const narrow = phoneKeypadGaps({ unit, keyUnit: unit * 2, fit, rows: 7, gap, box: { x: 1, y: 1 } });
+  assert.equal(narrow.col, gap, "keys bigger than box → gap stays");
+});
+
+test("PadEditor phone helpers: CLR apart (landscape phone) · keypad keys without CLR · dim soft keys shown · big = phone default", () => {
+  const ed = new PadEditor();
+  let phone = true;
+  let land = true;
+  ed.init({ body: { hasAttribute: (n) => n === "data-phonepad" && phone }, landscape: () => land, prefs: () => ({ padPlacement: "big" }) });
+  const off = { hidden: false, hasAttribute: (n) => n === "data-off" };
+  assert.equal(ed.active(CONTROL_BY_ID.clr), true);
+  assert.ok(!ed.keysOf(CONTROL_BY_ID.keypad).includes("CLEAR"));
+  assert.equal(ed.shown(CONTROL_BY_ID.soft1, off), true, "phone: unused soft key stays (dim)");
+  assert.equal(ed.shown(CONTROL_BY_ID.a, off), false);
+  assert.equal(ed.freeActive(true), false, "big on phone keypad = default phone layout");
+  land = false;
+  assert.equal(ed.active(CONTROL_BY_ID.clr), false, "portrait: CLR is in the keypad");
+  assert.ok(ed.keysOf(CONTROL_BY_ID.keypad).includes("CLEAR"));
+  phone = false;
+  land = true;
+  assert.equal(ed.active(CONTROL_BY_ID.clr), false, "old layout: CLR is in the keypad");
+  assert.equal(ed.shown(CONTROL_BY_ID.soft1, off), false);
+  assert.equal(ed.freeActive(true), true, "big elsewhere unchanged");
+});
+
+test("skin tile key (phone keypad): stretch widens tile cells, picked color recolors that key's face role", async () => {
+  stubCanvas();
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => "" });
+  globalThis.document = { documentElement: { dataset: {}, style: { getPropertyValue: () => "", setProperty() {} } }, createElement: () => new globalThis.OffscreenCanvas(1, 1) };
+  const { Skin } = await import("../src/js/skin.js");
+  const skin = new Skin({ pad: { querySelector: () => ({}) }, dpad: {} });
+  let last = null;
+  skin.paint = (host, render) => { last = render; };
+  skin.dpr = 1;
+  skin.art = 2;
+  skin.keyFit = { mode: "phone", w: 24, h: 13 };
+  skin.setKeyTone(3);
+  skin.drawKey("N5");
+  const plain = last;
+  assert.equal(plain.art.w, 24);
+  skin.stretch = { N5: { x: 1.5, y: 1 } };
+  skin.drawKey("N5");
+  assert.equal(last.art.w, 36);
+  assert.equal(last.art.h, 13);
+  skin.stretch = {};
+  skin.drawKey("N5");
+  assert.equal(last, plain, "same look = same cached render");
+  skin.colorHex = { N5: "#00ff00" };
+  skin.drawKey("N5");
+  assert.notEqual(last, plain, "picked color = other palette");
+  assert.ok(new Set(last._art.roles.filter(Boolean)).has("kn"), "tone role kept (recolored)");
+  skin.drawKey("N1");
+  const other = last;
+  skin.colorHex = {};
+  skin.drawKey("N1");
+  assert.equal(last, other, "color only on the picked key");
 });

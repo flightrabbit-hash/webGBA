@@ -5490,6 +5490,27 @@ body[data-pad-free] .zone {
   display: none;
 }
 
+/* 자율배치 + 피처폰 키패드(.wmba): 피처폰 격자(.pad 격자 · 가로 display:contents · 여백)를 풀고 조작부를 저마다 절대 위치로.
+   키패드 안 배치(세로 7줄 · 가로 5줄) · 키 색 · 틈은 그대로, 키 크기를 바꾸면 칸 폭이 키를 따라간다(늘림은 pad-editor 인라인). */
+body[data-pad-free][data-mobile][data-phonepad][data-pad][data-layout]:not([data-fp="pad"]) .pad {
+  display: block;
+  padding: 0;
+}
+
+body[data-pad-free][data-mobile][data-phonepad][data-pad][data-layout] .pad > .key,
+body[data-pad-free][data-mobile][data-phonepad][data-pad][data-layout] .pad > .dpad,
+body[data-pad-free][data-mobile][data-phonepad][data-pad][data-layout] .pad > .keypad {
+  margin: 0;
+}
+
+body[data-pad-free][data-mobile][data-phonepad][data-pad][data-layout] .keypad {
+  grid-template-columns: repeat(3, max-content);
+}
+
+body[data-pad-free][data-mobile][data-phonepad][data-pad][data-layout] .zone {
+  display: none;
+}
+
 /* 자유 배치: .pad 가 화면 전체를 덮어 pointer-events:none 이라 버튼 상자 밖 여백 판정이 사라졌다 — 조작부마다 누르는 자리를
    기본 배치와 같은 여백만큼 넓힌다(--hit = pad-editor setHit, pad.js keyMargin·dirReach 와 같은 식). 방향은 둥글게(스틱 손 닿는 원). */
 body[data-pad-free] .pad .key::after,
