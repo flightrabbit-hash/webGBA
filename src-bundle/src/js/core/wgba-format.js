@@ -7,6 +7,8 @@
 // 롬 구획은 옛 도구(pack-wgba·.wgbp)가 쓰던 것과 같은 바이트라, 옛 앱이 롬 구획을 빼고 다시 붙여도 결과가 같다.
 // 규격 1.1(목차 작은 번호 1): code 를 zlib 으로 묶어 구획 webgba.code 에 넣을 수 있다(종류 6 packedCode, 필수 깃발 — 모르는
 // 옛 앱은 "새 webGBA 필요"). 이때 목차 항목은 112바이트(뒤 32 = 푼 내용 SHA-256)이고, 빌드 id 는 푼 code 로 셈해 1.0 과 같다.
+// 규격 1.2(목차 작은 번호 2, 설계 43절): code 대신 공용 코어 참조(종류 7 coreRef, 필수 깃발) — 구획 webgba.code 에 참조 JSON,
+// 목차 항목 크기 = 코어 code 크기 · 푼 내용 SHA-256 = 코어 code SHA-256. 앱이 캐시 또는 공개 R2 cores/<SHA-256>.bin 에서 채운다.
 import { Inflate, deflate } from "../vendor/pako.js";
 import { concat, customSection, deflateBytes, leb, MAX_ROM_PAYLOAD, CODE_LEVEL, packCodeAt, romPayload, ROM_HEADER, ROM_MAGIC, ROM_SECTION } from "./wgbp.js";
 import { checkBoard } from "./net/board.js";
@@ -19,13 +21,15 @@ export const SECTION_PREFIX = "webgba.";
 export const TOC_SECTION = "webgba.toc";
 export const TOC_MAGIC = "WGTC";
 export const TOC_MAJOR = 1;
-export const TOC_MINOR = 1;
+export const TOC_MINOR = 2;
 export const TOC_HEAD = 16;
 export const TOC_ENTRY = 80;
 export const TOC_ENTRY_CONTENT = 112;
 export const TOC_MAX_ENTRIES = 256;
-export const KIND = Object.freeze({ code: 0, manifest: 1, cart: 2, js: 3, rom: 4, data: 5, packedCode: 6 });
-export const isCodeKind = (kind) => kind === KIND.code || kind === KIND.packedCode;
+export const KIND = Object.freeze({ code: 0, manifest: 1, cart: 2, js: 3, rom: 4, data: 5, packedCode: 6, coreRef: 7 });
+export const isCodeKind = (kind) => kind === KIND.code || kind === KIND.packedCode || kind === KIND.coreRef;
+export const CORE_REF_VERSION = 1;
+const CORE_REF_MAX = 4096;
 const ZLIB_RATIO_MAX = 1032;
 export const KIND_NAME = Object.freeze(Object.fromEntries(Object.entries(KIND).map(([name, value]) => [value, name])));
 export const METHOD = Object.freeze({ store: 0, zlib: 1 });
@@ -589,11 +593,35 @@ export async function packedCodeEntry(bytes) {
   return toc?.entries.find((e) => e.kind === KIND.packedCode) ?? null;
 }
 
-/** 입력 wasm·.wgba → 조각 code(원래 wasm 구획들). 묶인 code(규격 1.1)면 풀어서. */
+/** 입력 wasm·.wgba → 조각 code(원래 wasm 구획들). 묶인 code(규격 1.1)면 풀어서. 공용 코어 참조(1.2)는 코어가 없어 실패. */
 export async function codeOf(wasm) {
   wasm = asBytes(wasm);
-  const e = await packedCodeEntry(wasm);
+  const toc = await readTocFrom(wasm);
+  if (toc?.entries.some((x) => x.kind === KIND.coreRef)) throw new WgbaError("code 가 공용 코어 참조입니다 — 코어 파일로 채운 뒤(wgba.mjs fill) 쓰세요", "coreRef");
+  const e = toc?.entries.find((x) => x.kind === KIND.packedCode) ?? null;
   return e ? unpackCode(wasm.subarray(e.start, e.end), e) : codeRegion(wasm);
+}
+
+/** 공용 코어 참조(종류 7) 저장 바이트: { v, sha256, size, name } JSON. */
+export function coreRefBytes({ sha256: hash, size, name = "" }) {
+  return utf8.encode(JSON.stringify({ v: CORE_REF_VERSION, sha256: hash, size, ...(name ? { name } : {}) }));
+}
+
+/** 공용 코어 참조 항목 → { sha256, size, name }. 목차 값(크기 · 푼 내용 SHA-256)과 JSON 이 같아야 한다. */
+export function readCoreRef(stored, entry) {
+  const bad = (why) => new WgbaError(`조각 ${entry.name}: 공용 코어 참조가 규칙 밖입니다(${why})`, "coreRef");
+  if (entry.kind !== KIND.coreRef) throw bad("kind");
+  if (entry.method !== METHOD.store || stored.length > CORE_REF_MAX) throw bad("stored");
+  let ref;
+  try {
+    ref = JSON.parse(utf8Strict.decode(stored));
+  } catch {
+    throw bad("json");
+  }
+  if (ref?.v !== CORE_REF_VERSION) throw new WgbaError(`조각 ${entry.name}: 공용 코어 참조 형식 ${ref?.v}`, "newer");
+  if (!/^[0-9a-f]{64}$/.test(ref.sha256 ?? "") || ref.sha256 !== entry.content) throw bad("sha256");
+  if (!Number.isInteger(ref.size) || ref.size < 8 || ref.size > LIMITS.file || ref.size !== entry.size) throw bad("size");
+  return { sha256: ref.sha256, size: ref.size, name: typeof ref.name === "string" ? ref.name.slice(0, 64) : "" };
 }
 
 /**
@@ -684,11 +712,13 @@ function chunkSection(name, stored) {
  * codeMethod: METHOD.store(기본, 규격 1.0 — 지금까지와 바이트까지 같음) · METHOD.zlib(규격 1.1 — code 를 pako 6 으로 묶어
  * 구획 webgba.code 에, 종류 6, 목차 작은 번호 1 · 항목 112바이트). 입력이 묶인 code 의 .wgba 여도 된다(풀어서 씀).
  */
-export async function packWgba({ wasm, manifest, images = {}, js = null, jsMethod = METHOD.zlib, data = [], rom = null, romPayloadBytes = null, codeMethod = METHOD.store }) {
+export async function packWgba({ wasm, manifest, images = {}, js = null, jsMethod = METHOD.zlib, data = [], rom = null, romPayloadBytes = null, codeMethod = METHOD.store, coreRef = false, coreName = "" }) {
   if (codeMethod !== METHOD.store && codeMethod !== METHOD.zlib) throw new WgbaError(`모르는 code 방식 ${codeMethod}`, "code");
+  if (coreRef && codeMethod !== METHOD.store) throw new WgbaError("공용 코어 참조는 code 를 담지 않아 code 방식을 고를 수 없습니다", "code");
   const packCode = codeMethod === METHOD.zlib;
   const code = await codeOf(wasm);
   if (!code.length) throw new WgbaError("wasm 에 원래 구획이 없습니다", "code");
+  const withContent = packCode || coreRef;
   const { manifest: finalManifest, notes } = finalizeManifest(manifest, images);
   const manifestBytes = utf8.encode(JSON.stringify(finalManifest));
   if (manifestBytes.length > LIMITS.manifest) throw new WgbaError("설명서가 64KB 를 넘습니다", "manifest");
@@ -703,7 +733,8 @@ export async function packWgba({ wasm, manifest, images = {}, js = null, jsMetho
     const stored = jsMethod === METHOD.zlib ? deflate(raw, { level: 9 }) : raw;
     all.push({ name: "js", kind: KIND.js, method: jsMethod, stored, size: raw.length, flags: FLAG_REQUIRED, raw });
   }
-  if (packCode) all.push({ name: "code", kind: KIND.packedCode, method: METHOD.zlib, stored: deflateBytes(code, { level: CODE_LEVEL }), size: code.length, flags: FLAG_REQUIRED, raw: code });
+  if (coreRef) all.push({ name: "code", kind: KIND.coreRef, method: METHOD.store, stored: coreRefBytes({ sha256: hexOf(await sha256(code)), size: code.length, name: coreName }), size: code.length, flags: FLAG_REQUIRED, raw: code });
+  else if (packCode) all.push({ name: "code", kind: KIND.packedCode, method: METHOD.zlib, stored: deflateBytes(code, { level: CODE_LEVEL }), size: code.length, flags: FLAG_REQUIRED, raw: code });
   else all.push({ name: "code", kind: KIND.code, method: METHOD.store, stored: code, size: code.length, flags: FLAG_REQUIRED, isCode: true });
   if (data.length > LIMITS.data) throw new WgbaError(`데이터 조각은 ${LIMITS.data}개까지입니다`, "data");
   const dataNames = new Set();
@@ -722,7 +753,7 @@ export async function packWgba({ wasm, manifest, images = {}, js = null, jsMetho
   }
   if (all.length > TOC_MAX_ENTRIES) throw new WgbaError("조각이 너무 많습니다", "toc");
 
-  const entryLen = packCode ? TOC_ENTRY_CONTENT : TOC_ENTRY;
+  const entryLen = withContent ? TOC_ENTRY_CONTENT : TOC_ENTRY;
   const tocLen = TOC_HEAD + entryLen * all.length;
   const tocName = utf8.encode(TOC_SECTION);
   const tocBody = leb(tocName.length).length + tocName.length + tocLen;
@@ -746,7 +777,7 @@ export async function packWgba({ wasm, manifest, images = {}, js = null, jsMetho
   const toc = new Uint8Array(tocLen);
   for (let i = 0; i < 4; i++) toc[i] = TOC_MAGIC.charCodeAt(i);
   toc[4] = TOC_MAJOR;
-  toc[5] = packCode ? 1 : 0;
+  toc[5] = coreRef ? 2 : packCode ? 1 : 0;
   putU16(toc, 6, TOC_HEAD);
   putU16(toc, 8, entryLen);
   putU16(toc, 10, all.length);
@@ -829,7 +860,7 @@ export const readTocFrom = (bytes) => readToc(bytesReader(asBytes(bytes)));
  * 묶인 code(규격 1.1)는 푼 내용 SHA-256 을 써서, 같은 게임을 1.0(code 그대로)·1.1(code 묶음)로 묶어도 빌드 id 가 같다.
  */
 export async function buildId(toc) {
-  const parts = toc.entries.filter((e) => isCodeKind(e.kind) || e.kind === KIND.rom || e.kind === KIND.data).map((e) => `${e.name}:${e.kind === KIND.packedCode ? e.content : e.sha256}`);
+  const parts = toc.entries.filter((e) => isCodeKind(e.kind) || e.kind === KIND.rom || e.kind === KIND.data).map((e) => `${e.name}:${e.kind === KIND.packedCode || e.kind === KIND.coreRef ? e.content : e.sha256}`);
   return sha256Hex(utf8.encode(parts.join("\n")));
 }
 
@@ -1130,7 +1161,7 @@ function checkCart(m, images, errors, warnings) {
 
 const CHUNK_RULES = [
   { test: (n) => n === "manifest", kind: KIND.manifest, max: 1, min: 1 },
-  { test: (n) => n === "code", kind: KIND.code, alt: KIND.packedCode, max: 1, min: 1 },
+  { test: (n) => n === "code", kind: KIND.code, alt: [KIND.packedCode, KIND.coreRef], max: 1, min: 1 },
   { test: (n) => n === "js", kind: KIND.js, max: 1, min: 0 },
   { test: (n) => n === "rom", kind: KIND.rom, max: 1, min: 0 },
   { test: (n) => n.startsWith("data."), kind: KIND.data, max: LIMITS.data, min: 0 },
@@ -1141,7 +1172,7 @@ const CHUNK_RULES = [
  * 파일 전체 검사(규격 10장). bytes = 파일 전체. 결과 { errors, warnings, toc, manifest, imports, exports, buildId, rom }.
  * compile: false 면 모듈 내보내기·가져오기 검사를 건너뜀. deep: false 면 롬을 풀어 SHA-1 을 보지 않음.
  */
-export async function checkWgba(bytes, { compile = true, deep = true } = {}) {
+export async function checkWgba(bytes, { compile = true, deep = true, core = null } = {}) {
   bytes = asBytes(bytes);
   const errors = [];
   const warnings = [];
@@ -1182,6 +1213,10 @@ export async function checkWgba(bytes, { compile = true, deep = true } = {}) {
   if (packed && toc.minor < 1) errors.push("묶인 code(종류 6)는 목차 작은 번호 1 이상이어야 합니다(규격 1.1)");
   if (packed && toc.entryLen < TOC_ENTRY_CONTENT) errors.push(`묶인 code(종류 6)는 목차 항목 길이 ${TOC_ENTRY_CONTENT} 이상이어야 합니다(푼 내용 SHA-256)`);
   if (packed && list.some((s) => s.id !== 0)) errors.push("code 가 묶여 있는데 파일에 원래 wasm 구획이 있습니다");
+  const refd = toc.entries.some((e) => e.kind === KIND.coreRef);
+  if (refd && toc.minor < 2) errors.push("공용 코어 참조(종류 7)는 목차 작은 번호 2 이상이어야 합니다(규격 1.2)");
+  if (refd && toc.entryLen < TOC_ENTRY_CONTENT) errors.push(`공용 코어 참조(종류 7)는 목차 항목 길이 ${TOC_ENTRY_CONTENT} 이상이어야 합니다(코어 SHA-256)`);
+  if (refd && list.some((s) => s.id !== 0)) errors.push("code 가 공용 코어 참조인데 파일에 원래 wasm 구획이 있습니다");
   for (const e of toc.entries) {
     if (names.has(e.name)) errors.push(`조각 이름이 겹칩니다: ${e.name}`);
     names.add(e.name);
@@ -1199,20 +1234,28 @@ export async function checkWgba(bytes, { compile = true, deep = true } = {}) {
     const rule = CHUNK_RULES.find((r) => r.test(e.name));
     if (!rule) warnings.push(`규격 1 이 모르는 조각 이름 ${e.name}`);
     else {
-      if (rule.kind !== e.kind && rule.alt !== e.kind) errors.push(`조각 ${e.name} 의 종류 ${e.kindName} 가 이름과 맞지 않습니다`);
+      if (rule.kind !== e.kind && !(rule.alt ?? []).includes(e.kind)) errors.push(`조각 ${e.name} 의 종류 ${e.kindName} 가 이름과 맞지 않습니다`);
       counts.set(rule, (counts.get(rule) ?? 0) + 1);
     }
     const st = stage(e);
     if (st < lastStage) errors.push(`조각 ${e.name} 의 순서가 틀립니다(목차 → 설명서·롬팩·JS → code → 데이터 → 롬)`);
     lastStage = Math.max(lastStage, st);
     if (e.method !== METHOD.store && e.method !== METHOD.zlib) errors.push(`조각 ${e.name}: 모르는 방식 ${e.method}`);
-    if (e.method === METHOD.store && e.size !== e.end - e.start) errors.push(`조각 ${e.name}: 방식 0 인데 푼 크기 ${e.size} ≠ 저장 길이 ${e.end - e.start}`);
+    const isRef = e.kind === KIND.coreRef;
+    if (e.method === METHOD.store && e.size !== e.end - e.start && !isRef) errors.push(`조각 ${e.name}: 방식 0 인데 푼 크기 ${e.size} ≠ 저장 길이 ${e.end - e.start}`);
     const stored = bytes.subarray(e.start, e.end);
     if ((await sha256Hex(stored)) !== e.sha256) errors.push(`조각 ${e.name} 의 SHA-256 이 다릅니다`);
     if (e.kind === KIND.packedCode && e.method !== METHOD.zlib) errors.push(`조각 ${e.name}: 묶인 code 는 방식 1(zlib)이어야 합니다`);
+    if (isRef) {
+      try {
+        result.coreRef = readCoreRef(stored, e);
+      } catch (error) {
+        errors.push(error.message);
+      }
+    }
     if (toc.entryLen >= TOC_ENTRY_CONTENT) {
       if (!e.content) errors.push(`조각 ${e.name}: 푼 내용 SHA-256 이 비었습니다`);
-      else if (e.method === METHOD.store && e.content !== e.sha256) errors.push(`조각 ${e.name}: 방식 0 인데 푼 내용 SHA-256 이 저장 SHA-256 과 다릅니다`);
+      else if (e.method === METHOD.store && e.content !== e.sha256 && !isRef) errors.push(`조각 ${e.name}: 방식 0 인데 푼 내용 SHA-256 이 저장 SHA-256 과 다릅니다`);
       else if (deep && e.method === METHOD.zlib && e.kind !== KIND.packedCode) {
         try {
           if ((await sha256Hex(unpackChunk(stored, e))) !== e.content) errors.push(`조각 ${e.name} 의 푼 내용 SHA-256 이 다릅니다`);
@@ -1221,7 +1264,7 @@ export async function checkWgba(bytes, { compile = true, deep = true } = {}) {
         }
       }
     }
-    if (e.kind === KIND.packedCode) codeEntry = e;
+    if (e.kind === KIND.packedCode || isRef) codeEntry = e;
     if (e.kind === KIND.code) {
       codeEntry = e;
       const first = list.find((s) => s.start === e.start);
@@ -1302,6 +1345,14 @@ export async function checkWgba(bytes, { compile = true, deep = true } = {}) {
   if (m.rom?.sha1 && result.rom && m.rom.sha1 !== result.rom.sha1) warnings.push("설명서 rom.sha1 이 롬 조각의 SHA-1 과 다릅니다");
 
   let codeBytes = codeEntry && codeEntry.kind === KIND.code ? bytes.subarray(codeEntry.start, codeEntry.end) : null;
+  if (codeEntry?.kind === KIND.coreRef && result.coreRef) {
+    if (!core) warnings.push(`code = 공용 코어 참조(${result.coreRef.size}바이트 · SHA-256 ${result.coreRef.sha256.slice(0, 16)}…) — 컴파일 검사는 코어를 함께 줄 때(--core)`);
+    else {
+      const given = await codeOf(core).catch(() => null);
+      if (!given || given.length !== result.coreRef.size || (await sha256Hex(given)) !== result.coreRef.sha256) errors.push("준 코어가 공용 코어 참조(크기 · SHA-256)와 다릅니다");
+      else codeBytes = given;
+    }
+  }
   if (codeEntry?.kind === KIND.packedCode && (compile || deep)) {
     try {
       codeBytes = await unpackCode(bytes.subarray(codeEntry.start, codeEntry.end), codeEntry);

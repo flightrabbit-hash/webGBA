@@ -12,6 +12,7 @@ export const DELTA_HEAD = 72;
 export const DELTA_EXPANDED = 1;
 export const DELTA_REBUILT = 2;
 export const DELTA_CODE = 4;
+export const DELTA_COREREF = 8;
 export const FEED_MAX = 256 * 1024;
 export const INDEX_MAX = 1024 * 1024;
 export const FILE_MAX = 512 * 1024 * 1024;
@@ -684,7 +685,7 @@ export function readDeltaHead(delta) {
     meta: {},
   };
   if (headLen + head.bodyLen !== delta.length) throw bad("size");
-  if (head.flags & ~(DELTA_EXPANDED | DELTA_REBUILT | DELTA_CODE)) throw new UpdateError("deltaVersion", { flags: head.flags });
+  if (head.flags & ~(DELTA_EXPANDED | DELTA_REBUILT | DELTA_CODE | DELTA_COREREF)) throw new UpdateError("deltaVersion", { flags: head.flags });
   try {
     head.meta = metaLen ? JSON.parse(fromUtf8.decode(delta.subarray(DELTA_HEAD, headLen))) : {};
   } catch {

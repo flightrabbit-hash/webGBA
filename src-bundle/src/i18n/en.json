@@ -586,6 +586,8 @@
   "wgba.noNeeds": "This game needs features this webGBA does not have yet ({list})",
   "wgba.need.net": "multiplayer",
   "wgba.newer": "This .wgba was made with a newer format. Please update webGBA",
+  "wgba.coreNet": "This game needs the shared engine. Open it once while online; after that it opens offline",
+  "wgba.coreBad": "The shared engine file is damaged or does not match. Please open the game again",
   "wgba.badManifest": "The .wgba manifest does not follow the format, so it was not opened ({why})",
   "wgba.badRom": "Could not read the ROM chunk of the .wgba. Please pack it again",
   "wgba.damaged": "The .wgba is damaged (contents do not match its table). Please get the file again",

@@ -116,7 +116,7 @@ export async function r2Delete(config, key) {
   if (!response.ok) throw new Error(`DELETE ${key}: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`);
 }
 
-export async function r2Put(config, key, bytes, { contentType, cacheControl }) {
-  const response = await call(config, "PUT", key, { body: bytes, headers: { "content-type": contentType, "cache-control": cacheControl } });
+export async function r2Put(config, key, bytes, { contentType, cacheControl, contentEncoding = "" }) {
+  const response = await call(config, "PUT", key, { body: bytes, headers: { "content-type": contentType, "cache-control": cacheControl, ...(contentEncoding ? { "content-encoding": contentEncoding } : {}) } });
   if (!response.ok) throw new Error(`PUT ${key}: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`);
 }

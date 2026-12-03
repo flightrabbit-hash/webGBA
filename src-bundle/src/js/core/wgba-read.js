@@ -4,7 +4,7 @@
 // DecompressionStream, 없으면 pako — 푼 결과는 wasm 머리를 붙인 버퍼라 compileCode 가 다시 복사하지 않음). 조각마다 목차의 SHA-256 을 확인한다
 // (롬팩 그림은 망가져도 그 그림만 빼고 연다 — 규격 6장). 문장은 t() 키를 코드에 그대로 적는다(i18n-keys 검사).
 import { t } from "../shell/i18n.js";
-import { androidOf, buildId, CART_PARTS, cartScale, CATEGORY_RE, checkManifest, codeWasm, FLAG_REQUIRED, GAME_GROUPS, imageHead, isCodeKind, isMobile, KIND, KIND_NAME, LIMITS, NEEDS, parseAspect, ratioOf, readTocFrom, romHeader, sha256Hex, shownTitle, unpackChunk, unpackCode, WgbaError } from "./wgba-format.js";
+import { androidOf, buildId, CART_PARTS, cartScale, CATEGORY_RE, checkManifest, codeWasm, FLAG_REQUIRED, GAME_GROUPS, imageHead, isCodeKind, isMobile, KIND, KIND_NAME, LIMITS, NEEDS, parseAspect, ratioOf, readCoreRef, readTocFrom, romHeader, sha256Hex, shownTitle, unpackChunk, unpackCode, WgbaError } from "./wgba-format.js";
 import { pickText } from "./lang-text.js";
 
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -16,6 +16,8 @@ export const HOST_HAS = Object.freeze({ pointer: true, state: true, keyboard: tr
  * 파일 전체 바이트 → { toc, manifest, build, code, romPayload, romSha1, images } 또는 null(목차 없음).
  * code·romPayload 는 bytes 의 subarray(복사 없음). images = { label|front|spine: { bytes, format, width, height, scale } }.
  * 망가졌거나 새 규격이면 WgbaError(code "newer" = 새 webGBA 필요).
+ * 공용 코어 참조(규격 1.2)면 code = null · coreRef = { sha256, size, name } — 쓰기 전에 core-cache.js 의 fillCore 로 채운다.
+ * codeSha256 = code 의 SHA-256(코어 캐시 키 — 담긴 code 를 캐시에 넣을 때).
  */
 export async function readWgba(bytes) {
   const toc = await readTocFrom(bytes);
@@ -49,7 +51,9 @@ export async function readWgba(bytes) {
   if (errors.length) throw new WgbaError(errors[0], "manifest");
   const ce = entry("code");
   if (!ce || !isCodeKind(ce.kind)) throw new WgbaError("조각 code 가 없습니다", "code");
-  const code = ce.kind === KIND.packedCode ? await unpackCode(await stored(ce), ce) : await stored(ce);
+  const coreRef = ce.kind === KIND.coreRef ? readCoreRef(await stored(ce), ce) : null;
+  const code = coreRef ? null : ce.kind === KIND.packedCode ? await unpackCode(await stored(ce), ce) : await stored(ce);
+  const codeSha256 = coreRef ? coreRef.sha256 : ce.kind === KIND.packedCode ? ce.content : ce.sha256;
   const re = entry("rom");
   let romPayload = null;
   let romSha1 = "";
@@ -82,11 +86,14 @@ export async function readWgba(bytes) {
     if (!e || e.kind !== KIND.data) throw new WgbaError(`데이터 조각 ${name} 이 없습니다`, "data");
     return unpackChunk(await stored(e), e);
   };
-  return { toc, manifest, build: await buildId(toc), code, romPayload, romSha1, images, js, chunk };
+  return { toc, manifest, build: await buildId(toc), code, coreRef, codeSha256, romPayload, romSha1, images, js, chunk };
 }
 
-/** code 조각 → 컴파일한 모듈(wasm 머리를 붙여서). */
-export const compileCode = (code) => WebAssembly.compile(codeWasm(code));
+/** code 조각 → 컴파일한 모듈(wasm 머리를 붙여서). 공용 코어 참조(code 없음)는 script 런타임만 — bootScript 가 채운다. */
+export const compileCode = async (code) => {
+  if (!code) throw new WgbaError(t("wgba.coreBad"), "coreRef");
+  return WebAssembly.compile(codeWasm(code));
+};
 
 export { pickText };
 
@@ -115,6 +122,8 @@ export function screenOf(manifest) {
 export function wgbaErrorText(error) {
   const code = error?.code ?? "";
   if (code === "newer") return t("wgba.newer");
+  if (code === "coreNet") return t("wgba.coreNet");
+  if (code === "coreRef" || code === "coreBad") return t("wgba.coreBad");
   if (code === "manifest") return t("wgba.badManifest", { why: error.message });
   if (code === "rom") return t("wgba.badRom");
   return t("wgba.damaged");

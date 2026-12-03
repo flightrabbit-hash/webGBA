@@ -10,8 +10,8 @@ import crypto from "crypto";
 import { makeBps } from "./bps-make.mjs";
 import { findRomRanges, indexRom } from "./rom-ranges.mjs";
 import { concat, romPayloadFrom } from "../../src-bundle/src/js/core/wgbp.js";
-import { applyDelta, DELTA_CODE, DELTA_EXPANDED, DELTA_REBUILT, expandedSource, romPlace, writeDelta } from "../../src-bundle/src/js/core/wgba-update.js";
-import { gameExt, packedCodeEntry, readTocFrom, repackForm, unpackChunk, unpackedForm, unpackRom } from "../../src-bundle/src/js/core/wgba-format.js";
+import { applyDelta, DELTA_CODE, DELTA_COREREF, DELTA_EXPANDED, DELTA_REBUILT, expandedSource, romPlace, writeDelta } from "../../src-bundle/src/js/core/wgba-update.js";
+import { gameExt, KIND, packedCodeEntry, readTocFrom, repackForm, unpackChunk, unpackedForm, unpackRom } from "../../src-bundle/src/js/core/wgba-format.js";
 
 const sha1 = (bytes) => crypto.createHash("sha1").update(bytes).digest();
 
@@ -83,8 +83,10 @@ export async function makeDelta(oldBytes, newBytes, { expand = true, origs = [],
   // 묶인 code(규격 1.1): 압축 바이트끼리는 거의 전부 달라서, 옛 쪽은 푼 code 를 바탕에 붙이고 새 쪽은 code 를 푼 꼴로 비교한다
   // (앱이 pako 6 으로 다시 묶음 — 깃발 DELTA_CODE). 다시 묶은 결과가 새 파일과 바이트까지 같을 때만 쓴다.
   const newPacked = Boolean(await packedCodeEntry(newBytes));
+  // 공용 코어 참조(규격 1.2): 새 파일에 code 가 없어 옛 code 를 풀 필요가 없다. 깃발 DELTA_COREREF = 옛 앱은 deltaVersion 으로 멈추고 옛 파일을 그대로 둔다
+  const newRef = Boolean((await readTocFrom(newBytes))?.entries.some((e) => e.kind === KIND.coreRef));
   let codeForm = null;
-  let code = Boolean((await packedCodeEntry(oldBytes)) || newPacked);
+  let code = !newRef && Boolean((await packedCodeEntry(oldBytes)) || newPacked);
   if (newPacked) {
     codeForm = await unpackedForm(newBytes);
     if (!Buffer.from(await repackForm(codeForm.bytes)).equals(Buffer.from(newBytes))) {
@@ -93,7 +95,7 @@ export async function makeDelta(oldBytes, newBytes, { expand = true, origs = [],
       code = false;
     }
   }
-  const ctx = { oldMeta, newMeta, newRom, sameRom, origs, log, code, codeForm };
+  const ctx = { oldMeta, newMeta, newRom, sameRom, origs, log, code, codeForm, newRef };
   // 롬이 그대로면 옛 롬 조각을 통째로 복사하므로 풀어 붙이지 않는다(적용이 빨라짐). 새 code 가 롬 바이트를 담아 원작 롬 검사에
   // 걸릴 때만 확장 바탕으로 다시 만든다 — 그 바이트는 패치 대신 사용자의 옛 롬에서 복사(SourceCopy)
   let made = await deltaWith(oldBytes, newBytes, expand && !sameRom, ctx);
@@ -110,12 +112,12 @@ export async function makeDelta(oldBytes, newBytes, { expand = true, origs = [],
   return made;
 }
 
-async function deltaWith(oldBytes, newBytes, expand, { oldMeta, newMeta, newRom, sameRom, origs, log, code, codeForm }) {
+async function deltaWith(oldBytes, newBytes, expand, { oldMeta, newMeta, newRom, sameRom, origs, log, code, codeForm, newRef }) {
   const t0 = Date.now();
   const base = expand || code ? await expandedSource(oldBytes, { rom: expand, code }) : { bytes: oldBytes, expanded: false, code: false, splits: [] };
   let target = codeForm ? codeForm.bytes : newBytes;
   const shift = codeForm ? codeForm.size - codeForm.packed : 0;
-  let flags = (base.expanded ? DELTA_EXPANDED : 0) | (code ? DELTA_CODE : 0);
+  let flags = (base.expanded ? DELTA_EXPANDED : 0) | (code ? DELTA_CODE : 0) | (newRef ? DELTA_COREREF : 0);
   let prefixLen = 0;
   let romLevel = 0;
   let romMethod = 0;

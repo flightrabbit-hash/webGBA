@@ -12,7 +12,9 @@
 //   node tools/wgba.mjs check <파일> [--quick]        규격 10장 검사. 오류가 있으면 끝 상태 1(--quick: 롬을 풀지 않음)
 //   node tools/wgba.mjs extract <파일> <조각> <출력>  조각 내용을 씀. code → 실행 가능한 wasm(머리 붙임), rom → 풀린 롬
 //   node tools/wgba.mjs strip <파일> <출력.wgba>      롬 조각만 빼고 다시 묶음(설명서·그림·JS·데이터 그대로)
-//   node tools/wgba.mjs keygen · diff · feed · app · index · patches · verify · upload · r2-stats · admin-key   온라인 업데이트 배포(app = webGBA exe 자체 업데이트)·R2 요청 수 조회(tools/lib/update-cmds.mjs·app-cmds.mjs, 규격 12장)
+//   node tools/wgba.mjs core-ref <파일> -o <출력> [--core <코어.wasm>]   code 를 공용 코어 참조로(규격 1.2, 설계 43절 — 코어는 발행 폴더 cores/ 에)
+//   node tools/wgba.mjs core-fill <파일> --core <코어.wasm> -o <출력> [--code-compress store|zlib]   공용 코어 참조를 코어를 담은 파일로(오프라인 전달)
+//   node tools/wgba.mjs core · keygen · diff · feed · app · index · patches · verify · upload · r2-stats · admin-key   온라인 업데이트 배포(app = webGBA exe 자체 업데이트)·R2 요청 수 조회(tools/lib/update-cmds.mjs·app-cmds.mjs, 규격 12장)
 //
 // --cart-dir 폴더의 label.png · front.png · spine.png(또는 .webp)가 있으면 넣는다(없는 것은 빠지고 설명서 cart.<그것>도 뺌).
 // 설명서의 cart.<label|front|spine> 의 chunk·format·width·height 는 그림에서 채운다(labelAt·textArea 등은 그대로).
@@ -26,6 +28,7 @@ import { fileURLToPath } from "url";
 import {
   CART_PARTS,
   checkWgba,
+  codeOf,
   codeWasm,
   KIND,
   unpackCode,
@@ -66,7 +69,7 @@ function fileReader(file) {
 
 function parse(argv) {
   const opts = { data: [], positional: [] };
-  const takes = new Set(["-o", "--out", "--wasm", "--manifest", "--cart-dir", "--label", "--front", "--spine", "--js", "--rom", "--app", "--code-compress"]);
+  const takes = new Set(["-o", "--out", "--wasm", "--manifest", "--cart-dir", "--label", "--front", "--spine", "--js", "--rom", "--app", "--code-compress", "--core"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--data") {
@@ -177,6 +180,8 @@ function printToc(toc) {
   console.log(`목차 형식 ${toc.major}.${toc.minor} · 파일 ${n(toc.fileLen)}바이트 · 조각 ${toc.entries.length}개 · 항목 ${toc.entryLen}바이트`);
   const packed = toc.entries.find((e) => e.kind === KIND.packedCode);
   if (packed) console.log(`code 묶음  zlib ${n(packed.end - packed.start)}바이트 → 풀면 ${n(packed.size)}바이트(규격 1.1, webGBA 0.12.1 이하는 못 엶)`);
+  const ref = toc.entries.find((e) => e.kind === KIND.coreRef);
+  if (ref) console.log(`공용 코어 참조  ${n(ref.size)}바이트 · SHA-256 ${ref.content} (규격 1.2, webGBA 0.14.2 이하는 못 엶)`);
   for (const e of toc.entries) {
     const method = e.method === METHOD.zlib ? "zlib" : "그대로";
     console.log(`  ${e.name.padEnd(12)} ${String(e.kindName).padEnd(8)} ${String(e.start).padStart(10)}–${String(e.end).padEnd(10)} ${method.padEnd(4)} ${n(e.size).padStart(12)}바이트 ${e.flags & 1 ? "필수" : "    "} ${e.sha256.slice(0, 16)}`);
@@ -259,8 +264,8 @@ export function extProblem(file, manifest) {
   return ext === "wapk" ? `.wapk 는 설명서 mobile.platform 이 Android 여야 합니다(규격 14장): ${name}` : `.wmba 는 설명서에 mobile 이 있어야 합니다(규격 13장): ${name}`;
 }
 
-async function check(file, quick) {
-  const res = await checkWgba(new Uint8Array(fs.readFileSync(file)), { deep: !quick });
+async function check(file, quick, core = null) {
+  const res = await checkWgba(new Uint8Array(fs.readFileSync(file)), { deep: !quick, core: core ? new Uint8Array(fs.readFileSync(core)) : null });
   const extError = res.manifest ? extProblem(file, res.manifest) : "";
   if (extError) res.errors.push(extError);
   if (res.appFiles) console.log(`앱 파일 ${res.appFiles.length}개 · ${res.appFiles.slice(0, 6).map((f) => f.name).join(" · ")}${res.appFiles.length > 6 ? " …" : ""}`);
@@ -285,6 +290,7 @@ async function chunkOf(file, name) {
 async function extract(file, name, out) {
   const { e, stored } = await chunkOf(file, name);
   let bytes;
+  if (e.kind === KIND.coreRef) throw new Error("code 가 공용 코어 참조입니다 — 코어는 발행 폴더 cores/<SHA-256>.bin(또는 core-fill)");
   if (e.kind === KIND.code) bytes = codeWasm(stored);
   else if (e.kind === KIND.packedCode) bytes = codeWasm(await unpackCode(stored, e));
   else if (e.kind === KIND.rom) bytes = (await unpackRom(stored)).rom;
@@ -318,6 +324,40 @@ async function strip(file, out) {
   });
   await writeChecked(path.resolve(out), result.bytes);
   console.log(`롬 조각을 뺐습니다: ${n(buf.length)} → ${n(result.bytes.length)}바이트 · ${path.basename(out)}`);
+  return 0;
+}
+
+/** 조각을 모두 꺼내 code 만 바꿔 다시 묶는다(롬 조각은 저장 바이트 그대로). code = 코어를 담음 | 공용 코어 참조. */
+async function recode(file, out, { core = null, coreRef = false, codeMethod = METHOD.store }) {
+  const buf = new Uint8Array(fs.readFileSync(file));
+  const toc = await readToc(async (o, l) => buf.subarray(o, o + l));
+  if (!toc) throw new Error("목차가 없는 옛 .wgba 입니다");
+  const take = (e) => unpackChunk(buf.subarray(e.start, e.end), e);
+  const byName = (name) => toc.entries.find((e) => e.name === name);
+  const manifest = JSON.parse(new TextDecoder().decode(take(byName("manifest"))));
+  const images = {};
+  for (const [part, { chunk }] of Object.entries(CART_PARTS)) if (byName(chunk)) images[part] = take(byName(chunk));
+  const js = byName("js");
+  const code = byName("code");
+  let wasm;
+  if (core) wasm = codeWasm(await codeOf(new Uint8Array(fs.readFileSync(core))));
+  else if (code.kind === KIND.coreRef) throw new Error("code 가 이미 공용 코어 참조입니다 — --core <코어.wasm> 를 주세요");
+  else wasm = codeWasm(code.kind === KIND.packedCode ? await unpackCode(buf.subarray(code.start, code.end), code) : buf.subarray(code.start, code.end));
+  const rom = byName("rom");
+  const result = await packWgba({
+    wasm,
+    manifest,
+    images,
+    js: js ? take(js) : null,
+    jsMethod: js?.method ?? METHOD.zlib,
+    data: toc.entries.filter((e) => e.kind === KIND.data).map((e) => ({ name: e.name.slice(5), bytes: take(e), method: e.method })),
+    romPayloadBytes: rom ? buf.subarray(rom.start, rom.end) : null,
+    codeMethod,
+    coreRef,
+  });
+  const checked = await writeChecked(path.resolve(out), result.bytes);
+  const ref = result.entries.find((e) => e.kind === KIND.coreRef);
+  console.log(`${path.basename(out)} ${n(buf.length)} → ${n(result.bytes.length)}바이트 · 빌드 ${checked.buildId.slice(0, 16)}${ref ? ` · 공용 코어 ${n(ref.size)}바이트 참조` : ""}`);
   return 0;
 }
 
@@ -360,7 +400,12 @@ export async function main(argv) {
     return 0;
   }
   if (cmd === "info" && rest.length === 1) return info(rest[0]);
-  if (cmd === "check" && rest.length >= 1) return check(rest[0], rest.includes("--quick"));
+  if (cmd === "check" && rest.length >= 1) return check(rest[0], rest.includes("--quick"), rest.includes("--core") ? rest[rest.indexOf("--core") + 1] : null);
+  if (cmd === "core-ref" || cmd === "core-fill") {
+    const o = parse(rest);
+    if (!o["-o"] || o.positional.length !== 1 || (cmd === "core-fill" && !o["--core"])) return usage();
+    return recode(o.positional[0], o["-o"], { core: o["--core"] ?? null, coreRef: cmd === "core-ref", codeMethod: cmd === "core-fill" ? codeMethodOf(o["--code-compress"]) : METHOD.store });
+  }
   if (cmd === "extract" && rest.length === 3) return extract(rest[0], rest[1], rest[2]);
   if (cmd === "strip" && rest.length === 2) return strip(rest[0], rest[1]);
   if (UPDATE_COMMANDS.includes(cmd)) {
@@ -372,8 +417,9 @@ export async function main(argv) {
   return usage();
 }
 
-const UPDATE_COMMANDS = ["keygen", "diff", "feed", "app", "index", "patches", "verify", "upload", "r2-stats", "admin-key", "private-prune"];
+const UPDATE_COMMANDS = ["core", "keygen", "diff", "feed", "app", "index", "patches", "verify", "upload", "r2-stats", "admin-key", "private-prune"];
 const UPDATE_USAGE = [
+  "        node tools/wgba.mjs core --root <발행 폴더 묶음> --wasm <코어.wasm>   (공용 코어 → cores/<SHA-256>.bin, upload 가 brotli 로 올림)",
   "        node tools/wgba.mjs keygen -o <저장소 밖 비밀 키.pem> [--force]",
   "        node tools/wgba.mjs diff <옛.wgba> <새.wgba> -o <패치.wgbd> [--orig <원작 롬>]… [--no-expand]",
   "        node tools/wgba.mjs feed --dir <발행 폴더> --key <비밀 키.pem> --wgba <새.wgba> [--patch <패치.wgbd>]… [--old <옛.wgba|폴더>]… [--orig <원작 롬>]… [--full <새.wgbp>] [--notes <글.json>] [--prev <latest.json>] [--no-index]",
@@ -388,7 +434,8 @@ const UPDATE_USAGE = [
 
 function usage() {
   console.error("사용법: node tools/wgba.mjs pack -o <출력.wgba> --wasm <게임.wasm> --manifest <manifest.json> [--cart-dir <폴더>] [--label|--front|--spine <그림>] [--js <게임.js>] [--data <이름>=<파일>] [--rom <롬>] [--app <앱 폴더|.zip|.apk>] [--code-compress store|zlib]   (.wmba 모바일·.wapk Android = --app, 규격 13·14장 · zlib = 규격 1.1, webGBA 0.12.1 이하는 못 엶)");
-  console.error("        node tools/wgba.mjs info <파일> | check <파일> [--quick] | extract <파일> <조각> <출력> | strip <파일> <출력>");
+  console.error("        node tools/wgba.mjs info <파일> | check <파일> [--quick] [--core <코어.wasm>] | extract <파일> <조각> <출력> | strip <파일> <출력>");
+  console.error("        node tools/wgba.mjs core-ref <파일> -o <출력> [--core <코어.wasm>] | core-fill <파일> --core <코어.wasm> -o <출력> [--code-compress store|zlib]");
   for (const line of UPDATE_USAGE) console.error(line);
   return 2;
 }

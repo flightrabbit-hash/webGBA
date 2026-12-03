@@ -591,6 +591,79 @@ ok(wasmSections(a)[0].name === "webgba.toc", "첫 구획 = webgba.toc");
   ok(bad11.status !== 0 && /store 또는 zlib/.test(bad11.stderr), "명령줄: --code-compress 모르는 값은 거부");
 }
 
+// 규격 1.2 — 공용 코어 참조(종류 7 coreRef · 목차 작은 번호 2 · 항목 112, 설계 43절)
+{
+  const F = await import("../../src-bundle/src/js/core/wgba-format.js");
+  const { makeDelta } = await import("../lib/wgbd-make.mjs");
+  const { applyDelta, readDeltaHead, DELTA_CODE, DELTA_COREREF } = await import("../../src-bundle/src/js/core/wgba-update.js");
+  const { fillCore, rememberCore } = await import("../../src-bundle/src/js/core/core-cache.js");
+  const parts = { wasm: scriptWasm(), manifest: manifestB, js, data: [{ name: "levels", bytes: new Uint8Array(4096).fill(7) }] };
+  const B = await packWgba(parts);
+  const R = await packWgba({ ...parts, coreRef: true, coreName: "test" });
+  const toc2 = await readTocFrom(R.bytes);
+  const c2 = toc2.entries.find((e) => e.name === "code");
+  const code = F.codeRegion(scriptWasm());
+  const hash = crypto.createHash("sha256").update(code).digest("hex");
+  const res2 = await checkWgba(R.bytes);
+  ok(toc2.minor === 2 && toc2.entryLen === F.TOC_ENTRY_CONTENT && c2.kind === F.KIND.coreRef && c2.flags & FLAG_REQUIRED && c2.size === code.length && c2.content === hash, "1.2: 목차 1.2 · 종류 7 · 필수 · 크기 = 코어 code · 푼 내용 = 코어 SHA-256");
+  ok(res2.errors.length === 0 && res2.buildId === (await checkWgba(B.bytes)).buildId && res2.coreRef?.sha256 === hash && res2.warnings.some((w) => w.includes("공용 코어 참조")), "1.2: 검사 오류 0 · 빌드 id = 코어를 담은 파일과 같음 · 컴파일 검사 생략 경고", res2.errors.join(" / "));
+  ok((await checkWgba(R.bytes, { core: scriptWasm() })).errors.length === 0 && (await checkWgba(R.bytes, { core: webapiWasm() })).errors.some((e) => e.includes("다릅니다")), "1.2: 검사 core 맞는 코어 통과 · 다른 코어 오류");
+  ok(WebAssembly.validate(R.bytes) && wasmSections(R.bytes).every((x) => x.id === 0) && wasmSections(B.bytes).some((x) => x.id !== 0), "1.2: 원래 wasm 구획(code) 없음 · 사용자 정의 구획만 · validate 통과");
+  const r2 = await readWgba(R.bytes);
+  ok(r2.code === null && r2.coreRef.sha256 === hash && r2.coreRef.size === code.length && r2.coreRef.name === "test" && r2.build === (await readWgba(B.bytes)).build, "1.2: 앱 읽기 code 없음 · coreRef = SHA-256 · 크기 · 이름");
+  const entryAt2 = wasmSections(R.bytes)[0].payload + TOC_HEAD + toc2.entryLen * toc2.entries.indexOf(c2);
+  const kind9 = Uint8Array.from(R.bytes);
+  kind9[entryAt2 + 45] = 9;
+  ok((await errCode(kind9)) === "newer", "1.2: 옛 앱(종류 7 모름)과 같은 길 = 모르는 필수 종류 → newer(새 webGBA 안내)");
+  const store = new Map();
+  const caches = { open: async () => ({ match: async (u) => (store.has(String(u)) ? new Response(store.get(String(u))) : undefined), put: async (u, res) => store.set(String(u), new Uint8Array(await res.arrayBuffer())) }) };
+  let fetched = 0;
+  const fetchImpl = async (url) => {
+    fetched++;
+    return String(url).endsWith(`/cores/${hash}.bin`) ? new Response(code) : new Response("x", { status: 404 });
+  };
+  const w1 = await fillCore(await readWgba(R.bytes), { fetchImpl, storage: caches, base: "https://x.test" });
+  const w2 = await fillCore(await readWgba(R.bytes), { fetchImpl, storage: caches, base: "https://x.test" });
+  ok(w1.coreFrom === "download" && same(w1.code, code) && w2.coreFrom === "cache" && fetched === 1, "1.2: 코어 받기 → 크기 · SHA-256 확인 · 캐시 → 다음엔 받지 않음");
+  const errOf = async (fetchFake) => fillCore(await readWgba(R.bytes), { base: "https://x.test", storage: null, fetchImpl: fetchFake }).then(() => "", (e) => e.code);
+  const offline = await errOf(async () => {
+    throw new TypeError("offline");
+  });
+  const missing = await errOf(async () => new Response("x", { status: 404 }));
+  const wrong = await errOf(async () => new Response(new Uint8Array(code.length)));
+  ok(offline === "coreNet" && missing === "coreNet" && wrong === "coreBad", "1.2: 오프라인 · 없음 = coreNet, 다른 바이트 = coreBad", `${offline} ${missing} ${wrong}`);
+  store.clear();
+  const remembered = await rememberCore(await readWgba(B.bytes), { storage: caches, base: "https://x.test" });
+  const offlineOpen = await fillCore(await readWgba(R.bytes), {
+    fetchImpl: async () => {
+      throw new Error("no network");
+    },
+    storage: caches,
+    base: "https://x.test",
+  });
+  ok(remembered && offlineOpen.coreFrom === "cache" && same(offlineOpen.code, code), "1.2: 코어를 담은 ② 파일을 열면 캐시 → 참조 파일이 오프라인으로 열림");
+  for (const [label, from, to, expect] of [["1.0 → 1.2", B.bytes, R.bytes, DELTA_COREREF], ["1.2 → 1.0", R.bytes, B.bytes, 0]]) {
+    const made = await makeDelta(from, to, { expand: true });
+    const head = readDeltaHead(made.bytes);
+    ok((head.flags & (DELTA_COREREF | DELTA_CODE)) === expect && same(await applyDelta(from, made.bytes), to), `차분 ${label}: 깃발 ${expect ? "DELTA_COREREF(옛 앱 = deltaVersion 으로 멈추고 옛 파일 유지)" : "없음"} · 적용 결과 = 새 파일`, `${made.bytes.length}바이트`);
+  }
+  const refused = await F.codeOf(R.bytes).then(() => "", (e) => e.code);
+  ok(refused === "coreRef", "1.2: codeOf(참조 파일) 거부 — 코어로 채운 뒤 쓰라는 안내");
+  const wgbaCli = path.join(tools, "wgba.mjs");
+  const inB = path.join(work, "core12-full.wgba");
+  fs.writeFileSync(inB, B.bytes);
+  const coreFile = path.join(work, "core12-core.wasm");
+  fs.writeFileSync(coreFile, scriptWasm());
+  const refOut = path.join(work, "core12-ref.wgba");
+  const fullOut = path.join(work, "core12-back.wgba");
+  const t1 = node([wgbaCli, "core-ref", inB, "-o", refOut]);
+  const t2 = node([wgbaCli, "core-fill", refOut, "--core", coreFile, "-o", fullOut]);
+  const t3 = node([wgbaCli, "check", refOut, "--core", coreFile]);
+  const t4 = node([wgbaCli, "core", "--root", path.join(work, "feed12"), "--wasm", coreFile]);
+  const plainRef = (await packWgba({ ...parts, coreRef: true })).bytes;
+  ok(t1.status === 0 && t2.status === 0 && t3.status === 0 && t4.status === 0 && same(fs.readFileSync(refOut), plainRef) && same(fs.readFileSync(fullOut), B.bytes) && same(fs.readFileSync(path.join(work, "feed12", "cores", `${hash}.bin`)), code), "명령줄: core-ref = packWgba 참조와 같은 바이트 · core-fill 로 처음 파일 그대로 · check --core · core → cores/<SHA-256>.bin", `${t1.stderr}${t2.stderr}${t3.stderr}${t4.stderr}`);
+}
+
 if (!process.argv[2]) fs.rmSync(work, { recursive: true, force: true });
 console.log(failed ? `실패 ${failed}` : "모두 통과");
 process.exitCode = failed ? 1 : 0;
