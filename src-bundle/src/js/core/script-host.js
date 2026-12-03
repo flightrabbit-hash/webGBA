@@ -7,6 +7,8 @@
 import { codeWasm, isMobile, parseAspect, ratioOf } from "./wgba-format.js";
 import { readRomPayload } from "./web-host.js";
 import { netNewer } from "./net/net-host.js";
+import { fillCore, rememberCore } from "./core-cache.js";
+import { wgbaErrorText } from "./wgba-read.js";
 
 const STATE_BYTES = 262144;
 
@@ -681,8 +683,17 @@ export class ScriptHost {
   }
 }
 
-/** 열기: { host, hadSave }. wgba = readWgba 결과(js·chunk 포함), input = resolveInput(설명서). */
+/** 열기: { host, hadSave }. wgba = readWgba 결과(js·chunk 포함), input = resolveInput(설명서). 공용 코어 참조면 먼저 채운다(설계 43절). */
 export async function bootScript(options) {
+  if (options.wgba?.coreRef) {
+    try {
+      await fillCore(options.wgba, { log: options.log });
+    } catch (error) {
+      options.log?.("warn", error?.message ?? String(error));
+      throw new Error(wgbaErrorText(error));
+    }
+    options.log?.("info", `공용 코어 ${options.wgba.coreRef.sha256.slice(0, 12)} — ${options.wgba.coreFrom === "cache" ? "캐시" : "받음"}`);
+  } else rememberCore(options.wgba).catch(() => {});
   const host = new ScriptHost(options);
   try {
     await host.start(options.save ?? null);

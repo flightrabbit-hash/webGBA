@@ -24,6 +24,7 @@
 //   r2-stats [--days <일 수>|--since <ISO 시각> [--until <ISO 시각>]] [--top <줄 수>]   R2 요청 수(GraphQL r2OperationsAdaptiveGroups) —
 //        객체·동작·응답 코드별, 날짜별. 환경 변수 CF_API_TOKEN(Account Analytics 읽기) · R2_ACCOUNT_ID · R2_BUCKET(값은 출력하지 않음)
 import crypto from "crypto";
+import zlib from "zlib";
 import fs from "fs";
 import path from "path";
 import { spawnSync } from "child_process";
@@ -45,6 +46,37 @@ const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex"
 const readBytes = (file) => new Uint8Array(fs.readFileSync(file));
 const IMMUTABLE = "public, max-age=31536000, immutable";
 const FEED_CACHE = "no-cache";
+// 공용 코어(규격 1.2, 설계 43절): 발행 폴더 cores/<code SHA-256>.bin = 코어 code(wasm 머리 뺀 구획들). 올릴 때 brotli 11 + Content-Encoding br
+const CORE_DIR = "cores";
+const CORE_RE = /^[0-9a-f]{64}\.bin$/;
+const brotli = (bytes) => new Uint8Array(zlib.brotliCompressSync(bytes, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }));
+
+function coreFiles(root) {
+  const dir = path.join(root, CORE_DIR);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter((name) => CORE_RE.test(name))
+    .sort()
+    .map((name) => ({ key: `${CORE_DIR}/${name}`, file: path.join(dir, name), size: fs.statSync(path.join(dir, name)).size, type: "application/octet-stream", cache: IMMUTABLE, encode: "br" }));
+}
+
+/** 코어 wasm → 발행 폴더 cores/<SHA-256>.bin(code 구획들). 이미 있으면 내용이 같은지만 확인. */
+async function corePublish(root, wasmFile) {
+  const { codeOf } = await import("../../src-bundle/src/js/core/wgba-format.js");
+  const code = await codeOf(readBytes(wasmFile));
+  const hash = sha256(code);
+  const file = path.join(root, CORE_DIR, `${hash}.bin`);
+  if (fs.existsSync(file)) {
+    if (sha256(readBytes(file)) !== hash) throw new Error(`${relOf(path.relative(root, file))} 의 내용이 이름(SHA-256)과 다릅니다`);
+    console.log(`이미 있음  ${CORE_DIR}/${hash}.bin ${n(code.length)}바이트`);
+  } else {
+    writeAtomic(file, code);
+    console.log(`만듦  ${CORE_DIR}/${hash}.bin ${n(code.length)}바이트`);
+  }
+  console.log(`공용 코어 SHA-256 ${hash} · 올릴 때 brotli ${n(brotli(code).length)}바이트(Content-Encoding br) · 키 ${CORE_DIR}/${hash}.bin`);
+  return 0;
+}
 
 export function writeAtomic(file, bytes) {
   fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true });
@@ -728,6 +760,7 @@ export async function upload(dir, { dryRun = false, remote = false, config = nul
     const patchKeys = new Set(plan.map((item) => item.key));
     for (const item of patchFiles(root, readIndexFile(root).signed.patches)) if (!patchKeys.has(item.key)) plan.push({ key: item.key, file: item.file, size: item.size, type: "application/octet-stream", cache: IMMUTABLE });
     const file = path.join(root, "index.json");
+    for (const item of coreFiles(root)) plan.push(item);
     plan.push({ key: "index.json", file, size: fs.statSync(file).size, type: "application/json", cache: FEED_CACHE });
   }
   for (const item of plan) if (!fs.existsSync(item.file)) throw new Error(`파일이 없습니다: ${relOf(path.relative(root, item.file))}`);
@@ -750,7 +783,7 @@ export async function upload(dir, { dryRun = false, remote = false, config = nul
   let same = 0;
   let heads = 0;
   for (const item of plan) {
-    const bytes = readBytes(item.file);
+    const bytes = item.encode === "br" ? brotli(readBytes(item.file)) : readBytes(item.file);
     // 묶음 전체를 올려도 바뀌지 않은 latest.json 은 다시 쓰지 않게 내용(ETag = MD5)까지 비교. 여러 조각으로 올린 객체(ETag 에 "-")는 크기만
     const head = listed ? (listed.objects.get(item.key) ?? null) : (heads++, await r2Head(r2, item.key));
     const md5 = crypto.createHash("md5").update(bytes).digest("hex");
@@ -765,7 +798,7 @@ export async function upload(dir, { dryRun = false, remote = false, config = nul
       sent += bytes.length;
       continue;
     }
-    await r2Put(r2, item.key, bytes, { contentType: item.type, cacheControl: item.cache });
+    await r2Put(r2, item.key, bytes, { contentType: item.type, cacheControl: item.cache, contentEncoding: item.encode ?? "" });
     console.log(`올림  ${item.key} ${n(bytes.length)}바이트`);
     put++;
     sent += bytes.length;
@@ -790,6 +823,11 @@ export function parseList(argv, takes, many = []) {
 }
 
 export async function updateCommand(cmd, rest) {
+  if (cmd === "core") {
+    const o = parseList(rest, ["--root", "--wasm"]);
+    if (!o["--root"] || !o["--wasm"] || o.positional.length) return -1;
+    return corePublish(o["--root"], o["--wasm"]);
+  }
   if (cmd === "keygen") {
     const o = parseList(rest, ["-o"]);
     if (!o["-o"]) return -1;
