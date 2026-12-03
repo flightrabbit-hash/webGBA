@@ -911,6 +911,11 @@ function initPadEditor() {
     clearScreenInline: () => clearScreenFree(),
     forceSet: (kind) => padEditForceSet(kind),
     ctlName: (id) => padCtlName(id),
+    beforeEdit: () => {
+      if (!state.phonePad) return;
+      state.phoneOff = true;
+      layout();
+    },
   });
 }
 
@@ -1188,6 +1193,7 @@ const FACE = { portrait: { w: 23 * 2, h: 27 * 1.6 }, landscape: { w: 23 * 2.05, 
 // 원으로 약 7.3칸이지만 픽셀 계단 때문에 실제 약 6.4칸이라, 그보다 넓지 않은 가장 큰 정수 줄 수(시험 web-ui C·D 가 잼).
 const FACE_UP_LANDSCAPE = 25 + 6;
 const BUTTON_DROP = 4;
+const PHONE_ART_H = 7 * (PX_SIZES.num.h + BUTTON_DROP) + 8 * KEYPAD_GAP;
 const keypadArt = () => {
   const { num, action } = PX_SIZES;
   return { w: Math.max(num.w * 3 + KEYPAD_GAP * 2, action.w), h: (num.h + BUTTON_DROP) * 4 + action.h + BUTTON_DROP + KEYPAD_GAP * 5 };
@@ -1380,6 +1386,11 @@ function layout() {
   const icon = 2;
   const face = landscape ? FACE.landscape : FACE.portrait;
   const mobile = Boolean(state.mobile);
+  if (padEditor.editing) state.phoneOff = false;
+  const phone = padOn && !landscape && mobile && padEditor.placement() === "default" && !padEditor.editing && !state.phoneOff;
+  let phoneKey = 0;
+  if (body.hasAttribute("data-phonepad") !== phone) body.toggleAttribute("data-phonepad", phone);
+  state.phonePad = phone;
   const keypad = keypadArt();
   const four = !mobile && Boolean(state.extra);
   const rs = !mobile && el.pad.hasAttribute("data-rs");
@@ -1449,6 +1460,36 @@ function layout() {
     sw = innerW - fpW;
     sh = fpDock === "bottom" ? innerH - filterPanelMin(innerH) : innerH;
     placeTools("all");
+    root.setProperty("--side", "0px");
+  } else if (phone) {
+    drop = Math.round(innerH * mobileDrop());
+    const total = innerH - el.bar.offsetHeight - edge * 2 - drop;
+    const fullW = innerW - MOBILE_SIDE * 2;
+    const fullH = Math.floor((fullW * ah) / aw);
+    const space = PAD_SPACE.portrait.nice;
+    const across = Math.floor(innerW * dpr);
+    const room = across - Math.round(PAD_SIDE.nice * dpr) * 2;
+    const plan = (u) => {
+      const k = Math.round(u * dpr);
+      const keyW = Math.floor((room - KEYPAD_GAP * 2 * k) / (3 * k));
+      const screenH = Math.min(fullH, total - (space.top + PHONE_ART_H * u + space.bottom));
+      return { k, keyW, screenH, fits: keyW >= PX_SIZES.num.w && screenH >= Math.min(fullH, total * MOBILE_SCREEN_MIN) };
+    };
+    const cap = Math.min(innerW, innerH) >= TABLET_SIDE ? Math.floor(FACE_CAP_PORTRAIT * TABLET_CAP * dpr) / dpr : FACE_CAP_PORTRAIT;
+    let p;
+    [art, p] = pickScale(cap, plan, (q) => q.fits);
+    sw = Math.floor((Math.max(120, p.screenH) * aw) / ah);
+    sh = Math.floor((sw * ah) / aw);
+    phoneKey = Math.max(PX_SIZES.num.w, p.keyW);
+    const gap = Math.max(0, Math.floor((room - 3 * phoneKey * p.k) / 2));
+    const left = Math.max(0, Math.floor((across - 3 * phoneKey * p.k - 2 * gap) / 2));
+    placePortraitTools();
+    root.setProperty("--phone-key-w", `${(phoneKey * p.k) / dpr}px`);
+    root.setProperty("--phone-gap", `${gap / dpr}px`);
+    root.setProperty("--pad-top", `${space.top}px`);
+    root.setProperty("--pad-bottom", `${space.bottom}px`);
+    root.setProperty("--pad-gap", `${space.gap}px`);
+    root.setProperty("--pad-side", `${left / dpr}px`);
     root.setProperty("--side", "0px");
   } else if (padOn && !landscape) {
     if (mobile) drop = Math.round(innerH * mobileDrop());
@@ -1565,6 +1606,7 @@ function layout() {
     state.toolSize = toolSize;
     syncTools();
   }
+  skin.phone = phoneKey;
   skin.resize({ art, icon, dpr, dirArt: state.dirArt });
   const unit = skin.px(art) / dpr;
   root.setProperty("--px", `${skin.px(2) / dpr}px`);
@@ -5176,10 +5218,12 @@ function renderSettings() {
         applyTheme(mode);
         renderSheet();
       }),
-      selectField(t("web.dirInput"), t("web.dirInput.note"), DIR_MODES.map((value) => ({ value, label: t(`web.dirInput.${value}`) })), DIR_MODES.includes(p.dirInput) ? p.dirInput : "stick", (value) => {
-        savePrefs({ dirInput: value });
-        applyDirInput();
-      }),
+      state.phonePad
+        ? null
+        : selectField(t("web.dirInput"), t("web.dirInput.note"), DIR_MODES.map((value) => ({ value, label: t(`web.dirInput.${value}`) })), DIR_MODES.includes(p.dirInput) ? p.dirInput : "stick", (value) => {
+            savePrefs({ dirInput: value });
+            applyDirInput();
+          }),
       selectField(
         t("web.pad"),
         t("web.pad.note"),

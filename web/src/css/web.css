@@ -5046,9 +5046,90 @@ body[data-pad="overlay"][data-mobile] .keypad {
   top: 0;
 }
 
-body[data-mobile] .keypad .key[data-off] {
+body[data-mobile] .keypad .key[data-off]:not(.key--dir) {
   display: flex;
   visibility: hidden;
+}
+
+.keypad .key--dir {
+  display: none;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .pad {
+  grid-template-columns: repeat(3, var(--phone-key-w));
+  grid-template-rows: auto;
+  grid-template-areas: none;
+  justify-content: start;
+  align-content: center;
+  column-gap: var(--phone-gap);
+  row-gap: 0;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .dpad {
+  display: none;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .key--soft1 {
+  grid-area: 1 / 1;
+  justify-self: start;
+  align-self: start;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .key--soft2 {
+  grid-area: 1 / 3;
+  justify-self: start;
+  align-self: start;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad {
+  grid-area: 1 / 1 / 2 / 4;
+  grid-template-columns: repeat(3, var(--phone-key-w));
+  grid-template-areas: ". up ." "left ok right" ". down clr" "n1 n2 n3" "n4 n5 n6" "n7 n8 n9" "star n0 hash";
+  column-gap: var(--phone-gap);
+  row-gap: var(--keypad-gap, 4px);
+  justify-self: stretch;
+  align-self: start;
+  top: 0;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad .key {
+  justify-self: start;
+  align-self: start;
+  margin-top: 0;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad .key--dir {
+  display: flex;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad .key[data-off] {
+  display: flex;
+  visibility: hidden;
+}
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="UP"] { grid-area: up; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="LEFT"] { grid-area: left; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="OK"] { grid-area: ok; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="RIGHT"] { grid-area: right; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="DOWN"] { grid-area: down; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="CLEAR"] { grid-area: clr; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N1"] { grid-area: n1; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N2"] { grid-area: n2; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N3"] { grid-area: n3; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N4"] { grid-area: n4; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N5"] { grid-area: n5; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N6"] { grid-area: n6; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N7"] { grid-area: n7; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N8"] { grid-area: n8; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N9"] { grid-area: n9; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="STAR"] { grid-area: star; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N0"] { grid-area: n0; }
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="HASH"] { grid-area: hash; }
+
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N1"],
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N2"],
+body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N3"] {
+  margin-top: calc(var(--keypad-gap, 4px) * 2);
 }
 
 :root {

@@ -855,6 +855,28 @@ export function renderActionKey({ state = 'normal', scale = 1, palette, wide = 1
   });
 }
 
+export function renderPhoneKey({ kind = 'ok', state = 'normal', scale = 1, palette, wide = 1, tall = 1 } = {}) {
+  palette = resolvePalette(palette);
+  const s = intScale(scale);
+  const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
+  const ok = kind === 'ok';
+  const W = stretchLen(SIZES.num.w, wide), H = stretchLen(SIZES.num.h, tall);
+  return cached(palette, `phone|${ok ? 'ok' : 'clear'}|${st}|${s}|${W}x${H}`, () => {
+    const inside = roundRectInside(W, H, 4, 4, 4, 4);
+    const roles = buttonRoles(ok ? 'ab' : 'sh', st);
+    const gloss = new Set([3 * W + 4, 3 * W + 5, 4 * W + 3]);
+    const { art, faceBox } = extrude({
+      W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
+      decor: (x, y) => (ok && st !== 'disabled' && gloss.has(y * W + x) ? roles.hi : null),
+    });
+    const ink = stampCentered(art, faceBox, ok ? textBitmap('OK', BIG) : textBitmap('CLR', SMALL), roles.ink);
+    return finish(ok ? 'phoneOk' : 'phoneClear', art, s, palette, {
+      label: ok ? 'OK' : 'CLR', state: st, faceBox, inkBox: ink,
+      hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
+    });
+  });
+}
+
 /**
  * 게임 버튼 하나를 이름으로.
  * name: 'dpad'|'a'|'b'|'c'|'d'|'l'|'r'|'start'|'select'(c·d 는 게임이 정의했을 때만 쓰는 둥근 버튼, A·B 와 같은 모양)
@@ -872,6 +894,8 @@ export function renderGameButton(name, opts = {}) {
     case 'soft': return renderPill({ ...opts, label: '-' });
     case 'clear': return renderPill({ ...opts, label: 'CLR' });
     case 'clearKey': return renderClearKey(opts);
+    case 'phoneOk': return renderPhoneKey({ ...opts, kind: 'ok' });
+    case 'phoneClear': return renderPhoneKey({ ...opts, kind: 'clear' });
     case 'stick': return renderStickBase(opts);
     case 'knob': return renderStickKnob(opts);
     default: throw new Error(`pixel-ui: 모르는 버튼: ${name}`);
