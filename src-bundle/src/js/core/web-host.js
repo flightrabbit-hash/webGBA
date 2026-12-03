@@ -326,7 +326,8 @@ class WebHost {
     return new TextDecoder().decode(u8.subarray(at, end));
   }
 
-  runFrame(keys) {
+  runFrame(keys, skip = false) {
+    if (skip && this.ex.Web_RenderSkip) this.ex.Web_RenderSkip();
     if (this.ex.Web_RunFrame(keys)) return true;
     this.halted = this.reason() || t("host.stopped");
     return false;

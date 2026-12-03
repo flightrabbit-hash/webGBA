@@ -500,6 +500,7 @@ chunk `manifest`는 UTF-8 JSON 객체 한 개입니다(BOM 없음, 64KB 이하).
 | `Web_Reset()` | | 재시작. 없으면 호스트가 인스턴스를 새로 생성 |
 | `Web_StateSize()` · `Web_StateSave(at)` · `Web_StateLoad(at)` · `Web_Alloc(n)` · `Web_Free(at)` · `Web_StateUsed()` | | 퀵슬롯(상태 저장). 앞의 다섯 개가 모두 있어야 활성화. `Web_StateUsed`가 있으면 사용한 길이만 보관(불러올 때 나머지를 0으로 채움) |
 | `Web_Pointer(x, y, buttons, wheel)` · `Web_PointerWanted()` | | 마우스: 게임 픽셀 좌표(화면 밖이면 -1), `MouseEvent.buttons`, 휠 칸 수 / 1이면 현재 마우스 사용 중 |
+| `Web_RenderSkip()` | | 다음 `Web_RunFrame` 한 번은 화면을 그리지 않음(프레임 버퍼는 이전 그림 그대로, 게임 진행은 동일). 호스트는 한 번의 화면 갱신에 여러 프레임을 실행할 때 마지막 프레임 전까지 호출(빨리 감기 · GPU 그리기 게임 제외). 느린 기기의 따라잡기 비용 절감 |
 | `Web_AutoFireOff()` → i32 | | 1이면 지금 연사를 적용하지 않음 — 호스트가 누르고 있는 버튼을 누른 그대로 전달(메뉴·배틀처럼 연사가 방해되는 화면). 연사가 켜져 있고 연사 버튼을 누르고 있을 때 `Web_RunFrame` 전마다 조회. 없으면 항상 연사([5.2](#52-role-기본값)) |
 | `Web_GetHaltReason()` · `Web_GetTitle()` · `Web_SetTimeZone(sec)` | | 정지 사유 문자열(NUL 종료) 주소 / 제목 / 시간대 오프셋(UTC 기준 동쪽 방향, 초) |
 | `Web_Net*` | | 멀티플레이 — [7장](#7-멀티플레이)(7.3, 상태 표 `Web_NetBoard` 7.9.2) |
@@ -907,7 +908,7 @@ webGBA는 같은 Wi-Fi(같은 공유기) 안의 기기끼리, 그리고 방 코�
 
 | 함수 | 시그니처 | 호출 시점 | 설명 |
 |---|---|---|---|
-| `Web_NetHost` | `(u32 protocol, u32 flags)` | `Web_Init` 후 한 번 | 호스트가 멀티플레이 규약 `protocol`을 지원함. `flags` 비트 0 = 순서 보장 Broadcast 지원, 비트 1 = `sync: "inputs"` 지원(현재 webGBA는 0), 비트 2 = 다시 들어오기(7.10) 지원(manifest `rejoin: true`인 게임에만 설정). **호출되지 않으면 통신을 지원하지 않는 호스트** → 게임은 "친구와 하기" 등의 메뉴를 숨기는 것을 권장. 선택 |
+| `Web_NetHost` | `(u32 protocol, u32 flags)` | `Web_Init` 후 한 번 | 호스트가 멀티플레이 규약 `protocol`을 지원함. `flags` 비트 0 = 순서 보장 Broadcast 지원, 비트 1 = `sync: "inputs"` 지원(현재 webGBA는 0), 비트 2 = 다시 들어오기(7.10) 지원(manifest `rejoin: true`인 게임에만 설정), 비트 3 = 빠른 메시지(7.3.2 종류 4) 지원. **호출되지 않으면 통신을 지원하지 않는 호스트** → 게임은 "친구와 하기" 등의 메뉴를 숨기는 것을 권장. 선택 |
 | `Web_NetWanted` | `() → u32` | 매 프레임 `Web_RunFrame` 후 | 0 = 통신 불필요. 0이 아니면 요청(7.3.1) |
 | `Web_NetEvent` | `(u32 kind, u32 a, u32 b)` | 이벤트 발생 시, 프레임 사이 | 이벤트(7.3.3) |
 | `Web_NetOut` | `() → ptr` | 매 프레임 `Web_RunFrame` 후 | 송신 레코드의 위치(7.3.2) |
@@ -949,10 +950,11 @@ Web_NetWanted → 창 열기·닫기·세션 종료 (7.7)
 |---|---|
 | 0~1 | 내용 길이 `n`(u16, 1~16384) |
 | 2 | 수신 대상: 0~7 = 해당 슬롯 한 개, `0xFE` = **TO_ORDERED**(본인 포함 모두, 모두 같은 순서), `0xFF` = **TO_ALL**(본인 제외 모두) |
-| 3 | 0 = 메시지. `rejoin` 게임만: 1 = 상태 묶음 조각(이어짐), 2 = 상태 묶음 마지막 조각(7.10). 그 밖의 값은 레코드를 버림 |
+| 3 | 0 = 메시지. `rejoin` 게임만: 1 = 상태 묶음 조각(이어짐), 2 = 상태 묶음 마지막 조각(7.10). 4 = 빠른 메시지(`Web_NetHost` 비트 3인 호스트만). 그 밖의 값은 레코드를 버림 |
 | 4~ | 내용 `n` 바이트, 다음 레코드는 4바이트 경계에서 시작 |
 
 - 한 프레임의 송신 합계는 65536바이트까지 권장. 세션이 없을 때 쌓인 레코드는 호스트가 폐기합니다.
+- 빠른 메시지(종류 4): 순서 · 재전송 없는 별도 채널로 전송(손님끼리는 방장 경유도 같은 채널). 잃거나 다른 메시지와 순서가 바뀔 수 있으나, 보통 메시지 하나를 잃었을 때 뒤 메시지까지 재전송 동안 기다리는 일이 없음. 받는 곳은 0~7 · `0xFF`만(`0xFE`는 버림), 받는 쪽은 보통 메시지와 같이 `Web_NetIn`. 꼭 도착해야 하는 내용은 보통 메시지로도 보내고, 빠른 메시지에는 최근 내용을 겹쳐 보내는 용도(예: 최근 몇 프레임의 키)를 권장. 비트 3이 없는 옛 호스트는 종류 4 레코드를 버림.
 - `TO_ORDERED`로 송신한 메시지는 본인에게도 돌아옵니다(`from` = 본인 슬롯). 게임은 자신의 메시지도 돌아온 순서대로 적용하면 모든 기기가 같은 상태가 됩니다.
 - 수신 측은 송신자별 순서를 유지합니다. 서로 다른 송신자의 메시지는 `TO_ORDERED`일 때만 모두 같은 순서입니다.
 
@@ -1908,7 +1910,7 @@ node tools/wgba.mjs check game.wapk   # 확장자·② 전용·AndroidManifest.x
 
 [runtime "webapi" — JS 없음, 호스트가 wasm을 직접 실행]
 - 내보내기 필수: memory, Web_Init() -> i32(0 실패), Web_RunFrame(keys) -> i32(0 정지, keys = 눌린 버튼 비트), Web_GetFramebuffer() -> i32(width×height 픽셀, 픽셀당 R,G,B,A 바이트).
-- 선택: Web_SetAudioRate(rate)·Web_GetAudioBuffer()·Web_GetAudioCount()(float32 스테레오 interleaved, 개수 = 좌우 쌍 수) / Web_GetFlash()·Web_GetSaveSize()·Web_SetSaveSize(n)·Web_FlashClear()·Web_TakeFlashDirty()(세이브) / Web_RomBuffer(size)(롬 배치 주소) / Web_Reset() / Web_StateSize()·Web_StateSave(at)·Web_StateLoad(at)·Web_Alloc(n)·Web_Free(at)(퀵슬롯은 다섯 개 모두, Web_StateUsed() 선택) / Web_Pointer(x,y,buttons,wheel)·Web_PointerWanted() / Web_AutoFireOff()(1이면 사용자 연사를 멈추고 누른 그대로 전달 — 메뉴·배틀 등) / Web_GetHaltReason()·Web_GetTitle()·Web_SetTimeZone(sec) / Web_Net*(멀티플레이, 아래 [멀티플레이]) / Web_Gpu*(GPU 그리기, 아래 [GPU 그리기]).
+- 선택: Web_SetAudioRate(rate)·Web_GetAudioBuffer()·Web_GetAudioCount()(float32 스테레오 interleaved, 개수 = 좌우 쌍 수) / Web_GetFlash()·Web_GetSaveSize()·Web_SetSaveSize(n)·Web_FlashClear()·Web_TakeFlashDirty()(세이브) / Web_RomBuffer(size)(롬 배치 주소) / Web_Reset() / Web_StateSize()·Web_StateSave(at)·Web_StateLoad(at)·Web_Alloc(n)·Web_Free(at)(퀵슬롯은 다섯 개 모두, Web_StateUsed() 선택) / Web_Pointer(x,y,buttons,wheel)·Web_PointerWanted() / Web_AutoFireOff()(1이면 사용자 연사를 멈추고 누른 그대로 전달 — 메뉴·배틀 등) / Web_RenderSkip()(다음 Web_RunFrame 한 번 그리기 생략 — 호스트가 한 갱신에 여러 프레임을 실행할 때 마지막 전까지) / Web_GetHaltReason()·Web_GetTitle()·Web_SetTimeZone(sec) / Web_Net*(멀티플레이, 아래 [멀티플레이]) / Web_Gpu*(GPU 그리기, 아래 [GPU 그리기]).
 - 가져오기는 다음 항목만: env.{emscripten_asm_const_int, emscripten_resize_heap, _emscripten_throw_longjmp, emscripten_date_now, emscripten_get_now, emscripten_notify_memory_growth, abort, _abort_js, invoke_*}, wasi_snapshot_preview1.{fd_write, fd_read, fd_close, fd_seek, fd_sync, fd_fdstat_get, environ_get, environ_sizes_get, clock_time_get, random_get, proc_exit}, webgba.v1(() -> (), 동작 없음). 다른 가져오기가 있으면 runtime "script"로 제작한다.
 - 240×160·GBA 버튼이 아니거나 롬 없이 실행되는 게임은 가져오기 webgba.v1을 추가한다(이전 버전 webGBA가 열지 않도록). C에서는 __attribute__((import_module("webgba"), import_name("v1"))) void webgba_v1(void);를 선언하고 Web_Init에서 한 번 호출한다.
 - 순서: 인스턴스 → __wasm_call_ctors(없으면 _initialize) → 롬 → 세이브 → Web_Init → 매 프레임 Web_RunFrame. Web_Init 후에는 메모리를 크게 늘리지 않는다.
@@ -1955,10 +1957,10 @@ node tools/wgba.mjs check game.wapk   # 확장자·② 전용·AndroidManifest.x
 - 연결은 webGBA가 담당한다: 방 코드 6자리·같은 Wi-Fi 근처 방·연결 코드(QR). 기기 간 직접 연결(WebRTC)을 먼저 시도하고, 직접 연결이 되지 않는 망에서는 Cloudflare 중계 서버(TURN, 내용은 DTLS 암호화)를 거친다. 게임은 "통신 상대가 필요함" 요청·바이트 송수신·사건 처리만 한다. 게임이 직접 네트워크(WebSocket·WebRTC·fetch)를 열지 않는다.
 - 세션 = 방 1개, 2~8명. 방장 = 슬롯 0, 참가 순서대로 1·2…. 메시지는 누락 없이 송신자별 순서 유지, 한 개 16384바이트까지, 한 프레임 송신 합계 65536바이트 이하 권장. 같은 게임끼리만 연결된다(compat).
 - manifest "multiplayer": protocol 1(필수 — 호스트가 아는 번호보다 크면 호스트는 멀티플레이만 끄고 게임을 실행한다: ① Web_NetHost 호출 없음, ② webgba.net = null) · players{min,max}(2~8, 기본 2·2) · purposes[{id(영문 소문자·숫자·-, 32자), name(언어별 글), players[min,max]}](배열 순서 = 용도 번호 1부터, 서로 다른 용도끼리는 연결하지 않음, 없으면 용도 1개) · compat("exact" 기본 = 같은 id + 같은 빌드 식별 / 다른 문자열 = id와 그 문자열이 같은 게임끼리) · room({id(게임 id 형식), compat(선택, 영문 소문자·숫자·.- 32자)} = 묶음 방: purposes에 room: true를 기재한 용도는 게임 id·빌드가 달라도 room과 Web_NetCompat 글이 같은 게임끼리 연결, ①만·Web_NetCompat 필수(없으면 같은 빌드끼리)) · rejoin(true = 다시 들어오기) · join("anytime" = 중간 참가) · iceServers([{urls: stun:·turn:·turns: 주소(모두 합쳐 4개), username·credential 또는 credentialUrl(https, 연결할 때 호스트가 GET → {username, credential, ttl}, CORS로 https://webgba.vercel.app·http://ui.localhost 허용)}] — 지정하면 webGBA 기본 STUN·TURN 대신 이 목록만 사용, 고정 접속 정보는 파일에서 누구나 꺼낼 수 있어 credentialUrl 권장) · board(상태 표, 아래). sync "inputs"·inputDelay는 규격에 있지만 현재 webGBA는 지원하지 않으므로 사용하지 않는다.
-- webapi 내보내기(일곱 개가 모두 있어야 멀티플레이 지원): Web_NetWanted()→u32 · Web_NetEvent(kind,a,b) · Web_NetOut()→ptr · Web_NetOutLen()→u32 · Web_NetOutClear() · Web_NetInBuffer(len)→ptr(0 = 현재 공간 없음 → 호스트가 다음 프레임에 순서대로 다시 시도) · Web_NetIn(from,len)(from 비트 8 = 0x100이면 상태 묶음). 선택: Web_NetHost(protocol,flags)(Web_Init 후 한 번, flags 비트 0 = 순서 보장, 비트 1 = 키 동기화(현재 0), 비트 2 = 다시 들어오기 — 호출되지 않으면 통신 메뉴를 숨긴다) · Web_NetBoard()→ptr · Web_NetCompat()→ptr(NUL 종료 ASCII 64자까지의 호환 키, compat 뒤에 연결해 비교, 묶음 방 용도는 room 뒤에). 새 가져오기는 없다.
+- webapi 내보내기(일곱 개가 모두 있어야 멀티플레이 지원): Web_NetWanted()→u32 · Web_NetEvent(kind,a,b) · Web_NetOut()→ptr · Web_NetOutLen()→u32 · Web_NetOutClear() · Web_NetInBuffer(len)→ptr(0 = 현재 공간 없음 → 호스트가 다음 프레임에 순서대로 다시 시도) · Web_NetIn(from,len)(from 비트 8 = 0x100이면 상태 묶음). 선택: Web_NetHost(protocol,flags)(Web_Init 후 한 번, flags 비트 0 = 순서 보장, 비트 1 = 키 동기화(현재 0), 비트 2 = 다시 들어오기, 비트 3 = 빠른 메시지 — 호출되지 않으면 통신 메뉴를 숨긴다) · Web_NetBoard()→ptr · Web_NetCompat()→ptr(NUL 종료 ASCII 64자까지의 호환 키, compat 뒤에 연결해 비교, 묶음 방 용도는 room 뒤에). 새 가져오기는 없다.
 - 호스트의 한 프레임: 수신 메시지마다 Web_NetInBuffer(len) → 기록 → Web_NetIn(from,len) → Web_RunFrame(keys) → Web_NetOut·Web_NetOutLen 레코드 송신 → Web_NetOutClear() → Web_NetWanted() 확인(창 열기·세션 종료).
 - Web_NetWanted 값: 비트 0~7 용도 번호(0 = 첫 용도) · 8~11 최소 인원(0 = 2) · 12~15 최대 인원(0 = 최소와 같음) · 16~17 역할(0 무관, 1 방 생성만, 2 참가만) · 18~23 = 0 · 24~31 요청 번호(새로 상대를 찾을 때마다 +1, 255 다음 1). 세션 동안 같은 값을 계속 반환하고, 0 = 통신 종료(호스트가 남은 송신 후 세션을 닫고 CLOSED(LEFT)).
-- 송신 레코드(little endian, 연속 배치): u16 내용 길이 n(1~16384) · u8 받는 곳(0~7 = 슬롯, 0xFE = TO_ORDERED 본인 포함 모두가 같은 순서로 수신, 0xFF = TO_ALL 본인 제외 모두) · u8 종류(0 메시지, rejoin 게임만 1 = 상태 묶음 조각·2 = 마지막 조각) · 내용 n바이트, 다음 레코드는 4바이트 경계. 세션이 없을 때 쌓인 레코드는 버려진다.
+- 송신 레코드(little endian, 연속 배치): u16 내용 길이 n(1~16384) · u8 받는 곳(0~7 = 슬롯, 0xFE = TO_ORDERED 본인 포함 모두가 같은 순서로 수신, 0xFF = TO_ALL 본인 제외 모두) · u8 종류(0 메시지, rejoin 게임만 1 = 상태 묶음 조각·2 = 마지막 조각, 4 = 빠른 메시지(비트 3 호스트만 — 순서 · 재전송 없는 별도 채널, 잃거나 순서가 바뀔 수 있음, 받는 곳 0~7·0xFF, 꼭 필요한 내용은 종류 0으로도)) · 내용 n바이트, 다음 레코드는 4바이트 경계. 세션이 없을 때 쌓인 레코드는 버려진다.
 - 사건 Web_NetEvent(kind,a,b): 1 OPEN(본인 슬롯, 인원 — 방장은 혼자 먼저 시작) · 2 JOIN(슬롯, 인원) · 3 LEAVE(슬롯, 사유) · 4 CLOSED(사유, 0) · 5 STALL(슬롯 — 1초 넘게 응답 없음·앱 이탈) · 6 RESUME(슬롯). rejoin 게임만: 7 HOLD(슬롯, 인원 — 끊긴 자리 보관, 끊긴 기기 자신은 본인 슬롯, 유저 기기에서 a = 0이면 방장이 앱을 닫아 돌아오기를 기다림) · 8 BACK(슬롯, 인원 — 보관 자리가 다시 연결됨, 항상 HOLD 뒤. 유저 기기에서 a = 0이면 방장이 돌아옴 → 이 기기가 상태 묶음을 슬롯 0으로 보냄) · 9 REJOINED(본인 슬롯, 인원 — 돌아온 기기에 OPEN 대신, 돌아온 방장은 a = 0, 앱을 다시 열어 돌아온 유저는 앞선 OPEN·HOLD 없이 이 사건부터. 이후 끊긴 동안 바뀐 JOIN·LEAVE·HOLD·BACK이 이어짐). 사유: 1 CANCEL · 2 TIMEOUT · 3 INCOMPATIBLE · 4 LOST · 5 FULL · 6 LEFT · 7 HOST_LEFT · 8 NO_NETWORK · 9 SOLO(끊긴 사용자가 "혼자 이어 하기" 선택).
 - 게임이 지킬 것: CLOSED(CANCEL)은 게임 안 취소와 같게 처리하고 Web_NetWanted를 0으로. STALL은 일시적일 수 있으므로 바로 끊지 않고 기다린다(기본 15초 넘게 돌아오지 않으면 호스트가 LEAVE(LOST)·CLOSED, rejoin 게임은 HOLD). HOST_LEFT = 세션 종료(방장 위임 없음). 세션 중 호스트는 빨리 감기·퀵슬롯·다시 시작을 막는다(게임 안 세이브는 그대로).
 - script: webgba.net(manifest에 multiplayer가 있을 때만, 없으면 null) — want({purpose: 용도 id, min, max, role: "any"|"make"|"join"})(호출할 때마다 새 요청) · unwant() · send(to: 슬롯 0~7 | "ordered" | "all", bytes 16384바이트까지) · sendState(to: 슬롯, bytes 1~262144바이트, rejoin 게임만) · board(table | null) · host{protocol, ordered, inputs(현재 false), rejoin} · onevent = (kind,a,b) => …(위 번호) · onrecv = (from,bytes) => … · onstate = (from,bytes) => …. 바이트는 ArrayBuffer·Uint8Array.

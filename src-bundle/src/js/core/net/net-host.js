@@ -7,8 +7,9 @@ export { EV, WHY, TO_ALL, TO_ORDERED, PROTOCOL, MSG_MAX, STATE_MAX };
 export const FROM_STATE = 0x100;
 
 export const WEBAPI_NET = Object.freeze(["Web_NetWanted", "Web_NetEvent", "Web_NetOut", "Web_NetOutLen", "Web_NetOutClear", "Web_NetInBuffer", "Web_NetIn"]);
-export const HOST_FLAGS = 1;
+export const HOST_FLAGS = 1 | 8;
 export const HOST_REJOIN = 4;
+export const PART_FAST = 4;
 export const WINDOW_MS = 180000;
 export const CONNECTED_CLOSE_MS = 1000;
 
@@ -611,7 +612,7 @@ export class NetHost {
     const game = this.game;
     if (!game || game.script) return;
     const out = game.drain();
-    if (out.length && this.active) for (const m of out) m.part ? this.statePart(m) : this.session.send(m.to, m.bytes);
+    if (out.length && this.active) for (const m of out) m.part === PART_FAST ? this.session.sendFast(m.to, m.bytes) : m.part ? this.statePart(m) : this.session.send(m.to, m.bytes);
     const wanted = game.wanted();
     if (wanted !== this.lastWanted) {
       this.lastWanted = wanted;

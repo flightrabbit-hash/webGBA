@@ -43,6 +43,7 @@ const RELAY_RECHECK_MS = 60000;
 const RELAY_RETRY_MS = 30000;
 const RELAY_ANSWER_MS = 12000;
 const STATE_CHUNK = MSG_MAX;
+const FAST_ID = 1001;
 const BACK_STATE_MS = 10000;
 const AWAY_GRACE_MS = 15000;
 const RK_RE = /^[A-Za-z0-9_-]{16,32}$/;
@@ -165,7 +166,7 @@ export class NetSession {
     this.lastMembers = "";
     this.membersAt = 0;
     this.lastBeat = 0;
-    this.stats = { sent: 0, recv: 0, relayed: 0, dropped: 0, restarts: 0, rejoins: 0 };
+    this.stats = { sent: 0, recv: 0, relayed: 0, dropped: 0, restarts: 0, rejoins: 0, fastSent: 0, fastRecv: 0 };
     this.gone = new Map();
     this.rows = new Map();
     this.stateIn = new Map();
@@ -361,6 +362,7 @@ export class NetSession {
       l.ready = false;
       clearTimeout(l.timer);
       if (l.dc) l.dc.onclose = l.dc.onmessage = l.dc.onopen = null;
+      if (l.fc) l.fc.onmessage = null;
       if (l.pc) l.pc.onconnectionstatechange = l.pc.ondatachannel = null;
       this.killLink(l, told ? 150 : 0);
     }
@@ -418,6 +420,7 @@ export class NetSession {
         link.pair = selectedPair(pc).catch(() => null);
       };
       dc.onclose = () => this.onHostClose(link);
+      this.fast(link, pc);
       pc.onconnectionstatechange = () => this.onHostState(link);
       await pc.setLocalDescription(await pc.createOffer());
       await this.gathering(pc);
@@ -506,6 +509,7 @@ export class NetSession {
     link.ready = false;
     clearTimeout(link.timer);
     if (link.dc) link.dc.onclose = link.dc.onmessage = link.dc.onopen = null;
+    if (link.fc) link.fc.onmessage = null;
     if (link.pc) link.pc.onconnectionstatechange = link.pc.ondatachannel = null;
     this.killLink(link);
   }
@@ -895,6 +899,7 @@ export class NetSession {
       const pc = await this.peer();
       link.pc = pc;
       if (this.closed || link.state === "dead") throw new SessionError("closed");
+      this.fast(link, pc);
       pc.ondatachannel = (event) => {
         const dc = event.channel;
         link.dc = dc;
@@ -945,8 +950,9 @@ export class NetSession {
     for (const l of this.links.values()) if (l.ready && l.slot !== except) this.sendTo(l, packet);
   }
 
-  route(from, to, payload) {
-    if (!validTo(to)) return;
+  route(from, to, payload, fast = false) {
+    if (!validTo(to) || (fast && to === TO_ORDERED)) return;
+    const out = (l, packet) => (fast ? this.sendFastTo(l, packet) : this.sendTo(l, packet));
     if (to === TO_ORDERED) {
       const seq = this.seq++;
       const packet = dataPacket(from, to, seq, payload);
@@ -954,14 +960,64 @@ export class NetSession {
       this.deliver(from, payload);
     } else if (to === TO_ALL) {
       const packet = dataPacket(from, to, 0, payload);
-      for (const l of this.links.values()) if (l.ready && l.slot !== from && this.sendTo(l, packet)) this.stats.relayed++;
+      for (const l of this.links.values()) if (l.ready && l.slot !== from && out(l, packet)) this.stats.relayed++;
       if (from !== 0) this.deliver(from, payload);
     } else if (to === 0) {
       if (from !== 0) this.deliver(from, payload);
     } else if (to !== from) {
       const l = this.links.get(to);
-      if (l?.ready && this.sendTo(l, dataPacket(from, to, 0, payload))) this.stats.relayed++;
+      if (l?.ready && out(l, dataPacket(from, to, 0, payload))) this.stats.relayed++;
     }
+  }
+
+  fast(link, pc) {
+    try {
+      const fc = pc.createDataChannel("webgba-fast", { negotiated: true, id: FAST_ID, ordered: false, maxRetransmits: 0 });
+      fc.binaryType = "arraybuffer";
+      fc.onmessage = (event) => this.onFast(link, new Uint8Array(event.data));
+      link.fc = fc;
+    } catch (error) {
+      link.fc = null;
+      this.log("warn", `빠른 채널 생성 실패: ${error?.message ?? error}`);
+    }
+  }
+
+  onFast(link, b) {
+    if (this.closed || b.length < 8 || b[0] !== K_DATA || b.length - 8 > MSG_MAX || !link.ready) return;
+    if (this.host) {
+      if (link.slot < 0 || this.links.get(link.slot) !== link) return;
+      this.stats.fastRecv++;
+      this.route(link.slot, b[2], b.subarray(8), true);
+      return;
+    }
+    if (this.link !== link || b[1] >= SLOTS) return;
+    this.stats.fastRecv++;
+    this.deliver(b[1], b.subarray(8));
+  }
+
+  sendFastTo(link, bytes) {
+    if (!link?.fc || link.fc.readyState !== "open") return false;
+    try {
+      link.fc.send(bytes);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendFast(to, bytes) {
+    if (!this.open || !((Number.isInteger(to) && to >= 0 && to < SLOTS) || to === TO_ALL)) return false;
+    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > MSG_MAX) {
+      this.stats.dropped++;
+      return false;
+    }
+    this.stats.fastSent++;
+    if (this.host) {
+      this.route(0, to, bytes, true);
+      return true;
+    }
+    if (to === this.slot) return false;
+    return this.sendFastTo(this.link?.ready ? this.link : null, dataPacket(this.slot, to, 0, bytes));
   }
 
   deliver(from, payload, state = false) {
@@ -1046,6 +1102,7 @@ export class NetSession {
       const pc = await this.peer();
       link.pc = pc;
       if (this.closed || this.link !== link) throw new SessionError("closed");
+      this.fast(link, pc);
       pc.ondatachannel = (event) => {
         const dc = event.channel;
         link.dc = dc;
@@ -1190,6 +1247,7 @@ export class NetSession {
       };
       dc.onmessage = (ev) => this.onGuestMessage(link, new Uint8Array(ev.data));
       dc.onclose = () => this.linkDown(link, WHY.LOST);
+      this.fast(link, pc);
       pc.onconnectionstatechange = () => this.onGuestState(link);
       await pc.setLocalDescription(await pc.createOffer());
       await this.gathering(pc);
