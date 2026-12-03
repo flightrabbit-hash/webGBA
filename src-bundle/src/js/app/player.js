@@ -1294,10 +1294,11 @@ export class Player {
       this.sent = input;
       this.net.beforeFrame();
       const begin = m ? performance.now() : 0;
+      const skip = !fast && !this.gpu && this.acc >= FRAME_MS && ran + 1 < MAX_FRAMES_PER_TICK;
       let ok = false;
       let trap = null;
       try {
-        ok = this.host.runFrame(this.withMacro(this.fireKeys(input), this.macroStep()));
+        ok = this.host.runFrame(this.withMacro(this.fireKeys(input), this.macroStep()), skip);
       } catch (error) {
         trap = error;
         this.host.halted = `${error?.name ?? "Error"}: ${error?.message ?? error}`;
