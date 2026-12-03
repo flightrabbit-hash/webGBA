@@ -349,6 +349,7 @@
   "pad.connected": "게임패드 연결 · {name}",
   "pad.nonstandard": "게임패드 연결 · {name} (표준 배치가 아니라 버튼이 다를 수 있음)",
   "pad.disconnected": "게임패드 연결 끊김 · {name}",
+  "wmba.keysReset": "키패드가 새로 바뀌어 wmba 키 설정을 처음 값으로 되돌렸어요",
   "patch.pick.again": "이 롬은 다시 묻지 않기",
   "patch.pick.listLabel": "설치할 패치",
   "patch.row.ready": "v{version} · {size}",

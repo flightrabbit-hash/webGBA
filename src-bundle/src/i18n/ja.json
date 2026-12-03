@@ -349,6 +349,7 @@
   "pad.connected": "ゲームパッド接続 · {name}",
   "pad.nonstandard": "ゲームパッド接続 · {name}(標準配置ではないため、ボタンが異なる場合があります)",
   "pad.disconnected": "ゲームパッド切断 · {name}",
+  "wmba.keysReset": "キーパッドが新しくなったため、wmba のキー設定を初期値に戻しました",
   "patch.pick.again": "このROMは今後確認しない",
   "patch.pick.listLabel": "インストールするパッチ",
   "patch.row.ready": "v{version} · {size}",

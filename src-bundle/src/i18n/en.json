@@ -349,6 +349,7 @@
   "pad.connected": "Gamepad connected · {name}",
   "pad.nonstandard": "Gamepad connected · {name} (not a standard layout — buttons may differ)",
   "pad.disconnected": "Gamepad disconnected · {name}",
+  "wmba.keysReset": "The keypad has changed, so wmba key settings were reset to the defaults",
   "patch.pick.again": "Don't ask again for this ROM",
   "patch.pick.listLabel": "Patches to install",
   "patch.row.ready": "v{version} · {size}",

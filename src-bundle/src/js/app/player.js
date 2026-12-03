@@ -233,6 +233,32 @@ export function hatDirs(gp) {
 
 export const RUMBLE_MAX_MS = 5000;
 
+// wmba 키 배치 버전(0.14.2 = 2, 새 피처폰 키패드). 옛 값이면 처음 wmba 를 열 때 한 번만 wmba 키 설정을 처음 값으로:
+// 게임별 키 · 패드 배치(prefs.gameKeys 중 wmba 버튼 id 가 든 것) · 터치 직접 배치(prefs.padLayout 중 keypad 가 든 signature). GBA 등 다른 게임 설정은 그대로.
+export const WMBA_KEYS_VERSION = 2;
+const WMBA_BUTTON_IDS = new Set(["OK", "CLR", "SOFT1", "SOFT2", "STAR", "HASH", ...Array.from({ length: 10 }, (_, i) => `N${i}`)]);
+export const isWmbaInput = (input) => Boolean(input?.buttons?.some((b) => WMBA_BUTTON_IDS.has(b.id)));
+
+/** 바꿀 prefs 조각 { patch, removed } 또는 null(이미 새 버전). removed = 지운 설정 수(0 이면 알림 없음). */
+export function wmbaKeysReset(prefs) {
+  if (prefs?.wmbaKeysVersion === WMBA_KEYS_VERSION) return null;
+  const patch = { wmbaKeysVersion: WMBA_KEYS_VERSION };
+  let removed = 0;
+  const games = prefs?.gameKeys && typeof prefs.gameKeys === "object" ? prefs.gameKeys : null;
+  if (games) {
+    const keep = Object.entries(games).filter(([, own]) => !Object.keys(own ?? {}).some((id) => WMBA_BUTTON_IDS.has(id)));
+    removed += Object.keys(games).length - keep.length;
+    if (keep.length !== Object.keys(games).length) patch.gameKeys = Object.fromEntries(keep);
+  }
+  const layout = prefs?.padLayout && typeof prefs.padLayout === "object" ? prefs.padLayout : null;
+  if (layout) {
+    const keep = Object.entries(layout).filter(([sig]) => !sig.split(",").includes("keypad"));
+    removed += Object.keys(layout).length - keep.length;
+    if (keep.length !== Object.keys(layout).length) patch.padLayout = Object.fromEntries(keep);
+  }
+  return { patch, removed };
+}
+
 /** 버튼의 게임패드 배치 → 판정 함수 하나(표준 매핑 버튼 번호, 축은 ±0.5 넘으면). */
 function padTest(list) {
   const tests = list.map((p) => {

@@ -9,7 +9,7 @@ import { BOARD_TEXTS, BoardPanel } from "./app/board-panel.js";
 import { API_PATH, Signal } from "./core/net/signal.js";
 import { readPatch, sha1Hex, WgbpError } from "./core/wgbp.js";
 import { openLoader, runPatchJob } from "./app/patch-loader.js";
-import { audioSessionType, AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_MODES, dpadFor, FRAME_MS, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, layoutKeys, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroBook, macroFrameCount, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts } from "./app/player.js";
+import { audioSessionType, AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_MODES, dpadFor, FRAME_MS, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, isWmbaInput, layoutKeys, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroBook, macroFrameCount, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts, WMBA_KEYS_VERSION, wmbaKeysReset } from "./app/player.js";
 import { GB_SCREEN, kindKey, romKind, romType, systemKind } from "./core/rom-kind.js";
 import * as i18n from "./shell/i18n.js";
 import * as theme from "./shell/theme.js";
@@ -139,6 +139,7 @@ const state = {
   prefs: store.loadPrefs(),
   game: null,
   gamepads: 0,
+  wmbaNote: "",
   opening: false,
   audioHeld: false,
   sheet: "",
@@ -980,8 +981,18 @@ function setExtraButtons(shown) {
 
 // 게임의 버튼 목록(resolveInput 결과, null = GBA 10버튼)을 입력·터치 화면에 잇는다(startHosted·closeGame·시험).
 // 키보드·게임패드는 정의된 버튼 모두, 터치는 정의된 role 자리만(나머지 자리는 data-off 로 숨김), C·D 는 정의했을 때만.
+function resetWmbaKeys(input) {
+  if (!isWmbaInput(input)) return;
+  const reset = wmbaKeysReset(state.prefs);
+  if (!reset) return;
+  savePrefs(reset.patch);
+  logLine("INFO", `wmba 키 배치 버전 ${WMBA_KEYS_VERSION} · 옛 wmba 키 설정 ${reset.removed}개 처음 값으로`);
+  if (reset.removed) state.wmbaNote = t("wmba.keysReset");
+}
+
 function setInput(input) {
   const next = input ?? GBA_LAYOUT;
+  resetWmbaKeys(next);
   pad.releaseAll();
   state.input = next;
   const slots = touchSlots(next);
@@ -2969,7 +2980,8 @@ async function launch(meta, bytes, { note = "", loader = null, wgba = undefined 
     savePrefs({ lastGame: store.romKey(meta.id) });
     store.patch(store.romKey(meta.id), { opened: Date.now() }).catch(() => {});
   }
-  toast(note);
+  toast(state.wmbaNote || note, state.wmbaNote ? "warn" : "info");
+  state.wmbaNote = "";
   // ② 자체 JS 게임은 틀 안 소리 — 잠겨 있으면 틀이 "눌러서 소리 켜기" 덮개를 띄운다
   const audio = player.audio;
   if (!player.host?.script && (!audio || audio.ac.state !== "running"))

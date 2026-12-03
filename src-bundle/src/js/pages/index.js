@@ -14,7 +14,7 @@ import { indexMemory, UpdateError } from "../core/wgba-update.js";
 import { createAppUpdater } from "../app/update-app.js";
 import { ADMIN_APP_API, adminClient, readRecord } from "../core/admin.js";
 import { createAdminFlow } from "../app/admin-ui.js";
-import { AUTO_FIRE_LEVEL, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_DEFAULT, DPAD_MODES, dpadFor, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, layoutKeys, macroBook, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts } from "../app/player.js";
+import { AUTO_FIRE_LEVEL, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_DEFAULT, DPAD_MODES, dpadFor, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, isWmbaInput, layoutKeys, macroBook, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts, WMBA_KEYS_VERSION, wmbaKeysReset } from "../app/player.js";
 import { GB_SCREEN, kindKey, romType, systemKind } from "../core/rom-kind.js";
 import { androidOf, resolveInput, sha256Hex } from "../core/wgba-format.js";
 import { defaultNick, NetWindow, noticeLevel, noticeText, purposeName } from "../app/net-window.js";
@@ -641,8 +641,25 @@ const rsKey = () => state.game?.saveId || "";
 const rsBook = (input = state.input) => macroBook(input, rsKey() ? state.prefs.rsPresets?.[rsKey()] : null);
 const rsSteps = (input = state.input) => macroOf(rsBook(input));
 
+function resetWmbaKeys(input) {
+  if (!isWmbaInput(input)) return;
+  const reset = wmbaKeysReset(state.prefs);
+  if (!reset) return;
+  savePrefs(reset.patch);
+  journal.info("입력", `wmba 키 배치 버전 ${WMBA_KEYS_VERSION} · 옛 wmba 키 설정 ${reset.removed}개 처음 값으로`);
+  if (reset.removed) state.wmbaNote = t("wmba.keysReset");
+}
+
+// 게임을 연 뒤 상태 줄: wmba 키 설정을 처음 값으로 되돌렸으면 그 알림을 덧붙임(한 번).
+function openedStatus(text) {
+  const note = state.wmbaNote ?? "";
+  state.wmbaNote = "";
+  status(note ? `${text} · ${note}` : text, note ? "warn" : "info");
+}
+
 function applyInput(input) {
   state.input = input ?? GBA_LAYOUT;
+  resetWmbaKeys(state.input);
   player.setLayout(state.input, keysFor(state.input));
   player.setDpadMode(dpadFor(state.input, state.prefs));
   player.setMacro(rsSteps());
@@ -1101,7 +1118,7 @@ async function openScript(path, wgba, info, label, sha) {
     onHostKey: frameKey,
   });
   await startHosted(host, { path, saveId: build.saveId, kind: "script", info, label, input, screen: state.screen, net: { manifest: wgba.manifest, build: wgba.build } });
-  status(join(label || baseOf(path), saveNote(hadSave, name)));
+  openedStatus(join(label || baseOf(path), saveNote(hadSave, name)));
   await noteOpen(sha);
   return true;
 }
@@ -1119,7 +1136,7 @@ async function openRom(path) {
   const system = systemKind(host.system, rom);
   const gb = system.system === "gb";
   await startHosted(host, { path, saveId, kind: "core", system, input: gb ? GB_LAYOUT : null, screen: gb ? GB_SCREEN : null });
-  status(join(baseOf(path), gb ? t(kindKey(system)) : "", saveNote(hadSave, name)));
+  openedStatus(join(baseOf(path), gb ? t(kindKey(system)) : "", saveNote(hadSave, name)));
   await noteOpen(sha);
   return true;
 }
@@ -1326,7 +1343,7 @@ async function openWasm(path, { preferPage = false, made = false } = {}) {
     const screen = wgba ? screenOf(wgba.manifest) : null;
     const { host, hadSave } = await bootHost({ module, rom: romEmbedded ? embedded.rom : rom ? await loadRomBytes(rom) : null, save, log: hostLog, screen });
     await startHosted(host, { path, saveId: build.saveId, kind: "web", build, rom, romEmbedded, info, label, input: wgba ? resolveInput(wgba.manifest) : null, screen, net: { manifest: wgba?.manifest ?? null, build: wgba ? wgba.build : report.canNet ? await sha256Hex(bytes) : "" } });
-    status(join(label || baseOf(path), romNote(rom), saveNote(hadSave, name)));
+    openedStatus(join(label || baseOf(path), romNote(rom), saveNote(hadSave, name)));
     await noteOpen(sha);
     return true;
   }
@@ -1834,7 +1851,7 @@ async function settingsSnapshot() {
   };
 }
 
-const SETTING_HIDDEN = new Set(["netNick", "webRom", "favorites", "recent", "patchSkip", "keys", "gameKeys", "rsPresets"]);
+const SETTING_HIDDEN = new Set(["netNick", "webRom", "favorites", "recent", "patchSkip", "keys", "gameKeys", "rsPresets", "wmbaKeysVersion"]);
 
 function settingChanges(patch, before) {
   const out = [];

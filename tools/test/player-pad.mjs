@@ -121,3 +121,19 @@ test("진동 = vibrationActuator.playEffect(dual-rumble), 끄면 안 함", () =>
   assert.equal(p.rumble(1), 0);
   assert.equal(calls.length, 2);
 });
+
+test("wmba 키 배치 버전: 옛 설정 = wmba 게임 키 · keypad 터치 배치만 지움, 다른 게임 그대로, 한 번만", async () => {
+  const { isWmbaInput, WMBA_KEYS_VERSION, wmbaKeysReset } = await import("../../src-bundle/src/js/app/player.js");
+  const old = {
+    keys: { A: ["KeyZ"] },
+    gameKeys: { "com.example.wmba": { OK: ["KeyO"], N1: ["Digit1"] }, "com.example.fight": { P: ["KeyU"] } },
+    padLayout: { "dir,keypad": { portrait: { controls: {} } }, "a,b,dir": { portrait: { controls: {} } } },
+  };
+  const got = wmbaKeysReset(old);
+  assert.equal(got.removed, 2);
+  assert.deepEqual(got.patch, { wmbaKeysVersion: WMBA_KEYS_VERSION, gameKeys: { "com.example.fight": { P: ["KeyU"] } }, padLayout: { "a,b,dir": { portrait: { controls: {} } } } });
+  assert.equal(wmbaKeysReset({ ...old, ...got.patch }), null, "새 버전이면 다시 지우지 않음(사용자가 다시 바꾼 값 유지)");
+  assert.deepEqual(wmbaKeysReset({}), { patch: { wmbaKeysVersion: WMBA_KEYS_VERSION }, removed: 0 }, "설정이 없으면 버전만");
+  assert.ok(isWmbaInput({ buttons: [{ id: "SOFT1" }, { id: "OK" }] }));
+  assert.ok(!isWmbaInput(GBA_LAYOUT));
+});
