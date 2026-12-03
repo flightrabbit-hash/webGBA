@@ -50,6 +50,7 @@ webGBA author (flightrabbit).
 | jsQR 1.4.0              | QR 읽기(BarcodeDetector 없는 브라우저) | Apache-2.0          |
 | SameBoy Shaders         | 화면 필터 확대 / screen filter scaling | Expat (MIT)         |
 | xBR-lv2 · ScaleFX       | 화면 필터 확대 / screen filter scaling | MIT                 |
+| wie                     | wmba 공용 엔진 / shared wmba engine    | MIT                 |
 
 그 밖의 Rust crate(serde, serde_json, thiserror, chrono, flate2 등)는 src-tauri/Cargo.lock
 에 적힌 판을 쓰며 각 crate 의 라이선스(대부분 MIT OR Apache-2.0)를 따릅니다.
@@ -76,6 +77,41 @@ mGBA
     blip_buf  bin/core/licenses/blip_buf-LICENSE.txt
     inih      bin/core/licenses/inih-LICENSE.txt
   (저장소에서는 / in the repository: src-bundle/bin/core/licenses/)
+
+wie (wmba 공용 엔진 / shared wmba engine)
+  Copyright 2020 Inseok Lee
+  https://github.com/dlunch/wie
+
+  wmba(피처폰 게임) 실행 엔진은 Inseok Lee 가 만든 wie 를 바탕으로 만들었습니다.
+  엔진 소스와 빌드 결과는 이 저장소에 들어 있지 않습니다. 엔진 파일은 .wmba 안
+  또는 공개 R2 의 cores/<SHA-256>.bin 에 있고, 같은 폴더의 cores/NOTICE.txt 에
+  아래 전문을 함께 둡니다(tools/lib/core-NOTICE.txt).
+
+  This project is based on wie (https://github.com/dlunch/wie), created by
+  Inseok Lee. The wmba engine source and build output are not in this
+  repository. The engine file is inside .wmba files or at cores/<SHA-256>.bin on
+  the public R2 bucket, with this notice in cores/NOTICE.txt
+  (tools/lib/core-NOTICE.txt).
+
+  MIT License
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
 
 pako 2.1.0
   Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tuputcyn (MIT)

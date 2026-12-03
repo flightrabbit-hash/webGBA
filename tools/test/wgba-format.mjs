@@ -661,7 +661,7 @@ ok(wasmSections(a)[0].name === "webgba.toc", "첫 구획 = webgba.toc");
   const t3 = node([wgbaCli, "check", refOut, "--core", coreFile]);
   const t4 = node([wgbaCli, "core", "--root", path.join(work, "feed12"), "--wasm", coreFile]);
   const plainRef = (await packWgba({ ...parts, coreRef: true })).bytes;
-  ok(t1.status === 0 && t2.status === 0 && t3.status === 0 && t4.status === 0 && same(fs.readFileSync(refOut), plainRef) && same(fs.readFileSync(fullOut), B.bytes) && same(fs.readFileSync(path.join(work, "feed12", "cores", `${hash}.bin`)), code), "명령줄: core-ref = packWgba 참조와 같은 바이트 · core-fill 로 처음 파일 그대로 · check --core · core → cores/<SHA-256>.bin", `${t1.stderr}${t2.stderr}${t3.stderr}${t4.stderr}`);
+  ok(t1.status === 0 && t2.status === 0 && t3.status === 0 && t4.status === 0 && same(fs.readFileSync(refOut), plainRef) && same(fs.readFileSync(fullOut), B.bytes) && same(fs.readFileSync(path.join(work, "feed12", "cores", `${hash}.bin`)), code) && /Copyright 2020 Inseok Lee[\s\S]*Permission is hereby granted/.test(fs.readFileSync(path.join(work, "feed12", "cores", "NOTICE.txt"), "utf8")), "명령줄: core-ref = packWgba 참조와 같은 바이트 · core-fill 로 처음 파일 그대로 · check --core · core → cores/<SHA-256>.bin + NOTICE.txt(wie MIT)", `${t1.stderr}${t2.stderr}${t3.stderr}${t4.stderr}`);
 }
 
 if (!process.argv[2]) fs.rmSync(work, { recursive: true, force: true });

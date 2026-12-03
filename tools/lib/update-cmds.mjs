@@ -51,14 +51,22 @@ const CORE_DIR = "cores";
 const CORE_RE = /^[0-9a-f]{64}\.bin$/;
 const brotli = (bytes) => new Uint8Array(zlib.brotliCompressSync(bytes, { params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: bytes.length } }));
 
+// 엔진 고지(wie MIT 전문 · 저작권 줄) — 엔진 파일과 늘 함께 cores/NOTICE.txt 로 올린다
+const CORE_NOTICE = "NOTICE.txt";
+const CORE_NOTICE_SRC = new URL("./core-NOTICE.txt", import.meta.url);
+
 function coreFiles(root) {
   const dir = path.join(root, CORE_DIR);
   if (!fs.existsSync(dir)) return [];
-  return fs
+  const engines = fs
     .readdirSync(dir)
     .filter((name) => CORE_RE.test(name))
     .sort()
     .map((name) => ({ key: `${CORE_DIR}/${name}`, file: path.join(dir, name), size: fs.statSync(path.join(dir, name)).size, type: "application/octet-stream", cache: IMMUTABLE, encode: "br" }));
+  if (!engines.length) return [];
+  const notice = path.join(dir, CORE_NOTICE);
+  if (!fs.existsSync(notice)) throw new Error(`${CORE_DIR}/${CORE_NOTICE}(엔진 고지)가 없습니다 — wgba.mjs core --root 로 다시 만듭니다`);
+  return [...engines, { key: `${CORE_DIR}/${CORE_NOTICE}`, file: notice, size: fs.statSync(notice).size, type: "text/plain; charset=utf-8", cache: FEED_CACHE }];
 }
 
 /** 코어 wasm → 발행 폴더 cores/<SHA-256>.bin(code 구획들). 이미 있으면 내용이 같은지만 확인. */
@@ -74,6 +82,8 @@ async function corePublish(root, wasmFile) {
     writeAtomic(file, code);
     console.log(`만듦  ${CORE_DIR}/${hash}.bin ${n(code.length)}바이트`);
   }
+  writeAtomic(path.join(root, CORE_DIR, CORE_NOTICE), readBytes(CORE_NOTICE_SRC));
+  console.log(`고지  ${CORE_DIR}/${CORE_NOTICE}(wie MIT)`);
   console.log(`공용 코어 SHA-256 ${hash} · 올릴 때 brotli ${n(brotli(code).length)}바이트(Content-Encoding br) · 키 ${CORE_DIR}/${hash}.bin`);
   return 0;
 }
