@@ -591,6 +591,7 @@ WebKit(iOS·macOS Safari, iOS의 모든 브라우저)에서 모바일 게임(.wm
 | `webgba.audioContext()` | 틀이 음량·일시정지를 제어하는 공용 `AudioContext`(권장) |
 | `webgba.ready()` · `webgba.exit(reason)` · `webgba.log(level, text)` | 시작 완료(호스트가 로딩 화면을 닫음 — 호출하지 않아도 10초 후 표시) · 정지 · 로그 |
 | `webgba.net` | 멀티플레이 — [7장](#7-멀티플레이)(7.4). manifest에 `multiplayer`가 있으면 객체, 없으면 `null`(멀티플레이를 모르는 옛 webGBA, `multiplayer.protocol`이 호스트가 아는 번호보다 큰 게임도 `null`) |
+| `webgba.text.open(요청)` → `Promise<string \| null>` · `webgba.text.close()` | 글자 입력 상자 — [13.8](#138-글자-입력-상자-webgbatext). 한 번에 하나(새로 열면 앞의 것은 `null`), `close()`도 `null`. 없는 옛 webGBA에서는 `webgba.text`가 `undefined` |
 
 ##### 4.2.3 시작 방식 `entry.style`
 
@@ -1766,6 +1767,23 @@ node tools/wgba.mjs check game.wmba   # mobile·WMFS·__adf__·<AID>.jar 확인
 
 - 사용 키 확인(wmba-core 프로젝트 도구): `node tools/keys-usage.mjs <wmba-core.wasm> <앱.wmfs> --manifest manifest.json --write` — 장면별 결과 표(② 화면 변화 · ① 비교 기록)를 출력하고 합친 결과를 `mobile.keys`에 저장합니다. 그 후 `pack`합니다.
 - 앱 데이터가 포함된 `.wmba`는 롬이 포함된 `.wgba`와 같이 배포하지 마세요(1장 "롬·게임 데이터").
+
+#### 13.8 글자 입력 상자 `webgba.text`
+
+게임이 이름 등 글자를 요청하면 호스트가 게임 화면 위에 입력 상자(지금 글 · 커서 · 모드 · 키 배치)를 띄웁니다. 열린 동안 버튼은 상자로 가고 게임에는 모든 버튼을 뗀 것으로 보내며, 닫을 때 누르고 있던 버튼은 뗄 때까지 게임에 보내지 않습니다.
+
+| 요청 필드 | 설명 |
+| --- | --- |
+| `kind` | `"im"`(게임이 키를 넘기고 결과를 끼워 넣는 입력기) · `"field"`(플랫폼이 편집하는 글 칸) |
+| `text` | 처음 글 |
+| `maxChars` · `maxBytes` | 최대 글자 수 · 최대 EUC-KR 바이트(한글 2, ASCII 1). 0 = 제한 없음 |
+| `mode` · `numeric` | 처음 모드 `"ko"`·`"en"`·`"num"` · 숫자만 |
+| `key` | 상자를 연 폰 키(`"0"`~`"9"`) — 상자에 그대로 한 번 넣음 |
+
+- 키: 천지인 한글(1 ㅣ · 2 ㆍ · 3 ㅡ · 4 ㄱㅋㄲ · 5 ㄴㄹ · 6 ㄷㅌㄸ · 7 ㅂㅍㅃ · 8 ㅅㅎㅆ · 9 ㅈㅊㅉ · 0 ㅇㅁ, 같은 자음 키를 1.2초 안에 다시 누르면 다음 자음), 영문 반복 누르기(2 abc … 9 wxyz, 0 띄움·0, 1 기호), 숫자. `*` = 모드(한글 → abc → ABC → 123), `#` = 띄어쓰기, CLR = 지우기(조합 중이면 자모 · 획 하나), ← → = 커서(조합 중이면 → 는 조합 끝내기), OK = 확인, 소프트키 오른쪽 = 취소. 키보드(물리 키 · 기기 화면 키보드)로 바로 써도 되고 Enter = 확인, Esc = 취소.
+- 게임에 보낼 수 있는 글자는 KS X 1001(EUC-KR 완성형) 글자와 ASCII뿐 — 그 밖의 글자가 있으면 확인하지 않고 알립니다.
+- 웹 터치 화면은 상자가 열린 동안 `mobile.keys`에 없는 폰 키도 누를 수 있습니다.
+- wmba-core: 코어가 요청을 만들고(WIPI-C `MC_imHandleInput` — 글자 키를 처음 넘길 때, WIPI Java `TextFieldComponent`·`TextBoxComponent` — `ShellComponent.show`, SKVM `XTextField` — 초점이 있을 때 글자 키), 시작 JS가 프레임마다 `Wmba_TextPending`으로 읽어 `webgba.text.open`에 넘기고 결과를 `Wmba_TextSubmit`으로 돌려줍니다. 코어는 결과를 게임 인코딩(EUC-KR · Java 문자열)으로 넣고 게임이 받아 가도록 키를 눌러 줍니다 — 입력기 · `XTextField`는 상자를 연 키(입력기 버퍼 16바이트를 넘으면 한 번 더), LWC 글 칸은 ↓(다음 칸으로 — 게임이 그때 글을 읽음).
 
 ### 14. Android `.wapk` (규격 1 확장)
 

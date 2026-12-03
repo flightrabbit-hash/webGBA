@@ -9,6 +9,7 @@ import { readRomPayload } from "./web-host.js";
 import { netNewer } from "./net/net-host.js";
 import { fillCore, rememberCore } from "./core-cache.js";
 import { wgbaErrorText } from "./wgba-read.js";
+import { TextInputBox } from "./text-input.js";
 
 const STATE_BYTES = 262144;
 
@@ -118,7 +119,7 @@ const copyBuffer = (bytes) => {
  * setPaused·setSpeed·setVolume·rawKey·flush·dispose, 알림 onHalt·onStats·onChange(Player 가 채움)·onHostKey(화면이 채움).
  */
 export class ScriptHost {
-  constructor({ wgba, input, container, before = null, lang = "en", text = {}, background = "#000", log = () => {}, reserved = [], onFrame = null, onHostKey = null }) {
+  constructor({ wgba, input, container, before = null, lang = "en", text = {}, background = "#000", log = () => {}, reserved = [], onFrame = null, onHostKey = null, onTextInput = null, touch = false }) {
     this.script = true;
     this.onFrame = onFrame;
     this.wgba = wgba;
@@ -163,6 +164,11 @@ export class ScriptHost {
     this.ready = false;
     this.relay = null;
     this.onGesture = null;
+    this.onTextInput = onTextInput;
+    this.touch = touch;
+    this.textBox = null;
+    this.textBits = 0;
+    this.textSwallow = 0;
   }
 
   // ── 소리 중계: 본 창 AudioContext(게임마다 새로 — 등록한 처리기 이름이 다음 게임과 겹치지 않게) ──
@@ -504,6 +510,10 @@ export class ScriptHost {
       case "net":
         if (typeof data.op === "string") this.netFrom(data);
         break;
+      case "text":
+        if (data.op === "open" && Number.isInteger(data.id)) this.openText(data);
+        else if (data.op === "close") this.closeText();
+        break;
       case "audio":
         if (typeof data.op === "string") this.relayFrom(data);
         break;
@@ -541,8 +551,54 @@ export class ScriptHost {
     this.onHalt?.(this.halted);
   }
 
+  /** 글자 입력 상자(규격 13.8): 열린 동안 버튼은 상자로, 게임에는 모두 뗌. */
+  openText(data) {
+    this.closeText();
+    const request = {
+      kind: data.kind === "im" ? "im" : "field",
+      text: String(data.text ?? "").slice(0, 1000),
+      maxChars: Math.min(Math.max(data.maxChars | 0, 0), 1000),
+      maxBytes: Math.min(Math.max(data.maxBytes | 0, 0), 2000),
+      mode: ["ko", "en", "num"].includes(data.mode) ? data.mode : "ko",
+      numeric: data.numeric === true,
+      key: typeof data.key === "string" ? data.key.slice(0, 1) : null,
+    };
+    const id = data.id;
+    this.textBits = this.sentBits;
+    this.textBox = new TextInputBox({
+      container: this.container,
+      request,
+      text: this.text.input ?? {},
+      touch: this.touch,
+      onDone: (text) => {
+        this.textBox = null;
+        this.textSwallow = this.textBits;
+        this.post({ type: "text", op: "done", id, text });
+        this.onTextInput?.(false);
+      },
+    });
+    this.setInputRaw(0);
+    this.onTextInput?.(true);
+  }
+
+  closeText() {
+    this.textBox?.finish(null);
+  }
+
   /** 입력 비트(Player: 버튼 순서 = 비트) → 바뀐 버튼만 눌림·뗌. */
   setInput(bits) {
+    bits >>>= 0;
+    if (this.textBox) {
+      const down = (bits & ~this.textBits) >>> 0;
+      this.textBits = bits;
+      for (let i = 0; i < this.input.buttons.length; i++) if (down & (1 << i)) this.textBox?.key(this.input.buttons[i]?.role);
+      return;
+    }
+    this.textSwallow = (this.textSwallow & bits) >>> 0;
+    this.setInputRaw((bits & ~this.textSwallow) >>> 0);
+  }
+
+  setInputRaw(bits) {
     const changed = (bits ^ this.sentBits) >>> 0;
     if (!changed || !this.port) return;
     const down = [];
@@ -670,6 +726,7 @@ export class ScriptHost {
   }
 
   dispose() {
+    this.closeText();
     for (const done of this.pending.values()) done({ error: "closed" });
     this.pending.clear();
     clearTimeout(this.readyTimer);

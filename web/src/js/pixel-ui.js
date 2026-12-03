@@ -406,6 +406,53 @@ const SMALL = { // 높이 5, 폭은 글자마다
   '→': ['.....', '...#.', '#####', '...#.', '.....'],
 };
 
+const JAMO = { // 높이 5 — 키 오른쪽 위 천지인 글자
+  'ㄱ': ['###', '..#', '..#', '..#', '..#'],
+  'ㅋ': ['###', '..#', '###', '..#', '..#'],
+  'ㄴ': ['#..', '#..', '#..', '#..', '###'],
+  'ㄹ': ['###', '..#', '###', '#..', '###'],
+  'ㄷ': ['###', '#..', '#..', '#..', '###'],
+  'ㅌ': ['###', '#..', '###', '#..', '###'],
+  'ㅂ': ['#.#', '#.#', '###', '#.#', '###'],
+  'ㅍ': ['#####', '.#.#.', '.#.#.', '.#.#.', '#####'],
+  'ㅅ': ['.#.', '.#.', '#.#', '#.#', '#.#'],
+  'ㅎ': ['.#.', '###', '.#.', '#.#', '.#.'],
+  'ㅈ': ['###', '.#.', '.#.', '#.#', '#.#'],
+  'ㅊ': ['.#.', '###', '.#.', '#.#', '#.#'],
+  'ㅇ': ['.#.', '#.#', '#.#', '#.#', '.#.'],
+  'ㅁ': ['###', '#.#', '#.#', '#.#', '###'],
+  'ㅣ': ['#', '#', '#', '#', '#'],
+  'ㆍ': ['..', '##', '##', '..', '..'],
+  'ㅡ': ['...', '...', '###', '...', '...'],
+  '⇄': ['...#.', '#####', '.....', '#####', '.#...'],
+  '␣': ['.....', '.....', '#...#', '#####', '.....'],
+  '*': ['#.#', '.#.', '###', '.#.', '#.#'],
+  '#': ['#.#', '###', '#.#', '###', '#.#'],
+};
+const SMALL_KEY = { ...SMALL, '*': JAMO['*'], '#': JAMO['#'] };
+
+const JAMO_BIG = { // 5x7 — 「숫자 · 한글 위치 바꾸기」 때 가운데 천지인 글자
+  'ㄱ': ['#####', '....#', '....#', '....#', '....#', '....#', '....#'],
+  'ㅋ': ['#####', '....#', '....#', '#####', '....#', '....#', '....#'],
+  'ㄴ': ['#....', '#....', '#....', '#....', '#....', '#....', '#####'],
+  'ㄹ': ['#####', '....#', '....#', '#####', '#....', '#....', '#####'],
+  'ㄷ': ['#####', '#....', '#....', '#....', '#....', '#....', '#####'],
+  'ㅌ': ['#####', '#....', '#....', '#####', '#....', '#....', '#####'],
+  'ㅂ': ['#...#', '#...#', '#...#', '#####', '#...#', '#...#', '#####'],
+  'ㅍ': ['#####', '.#.#.', '.#.#.', '.#.#.', '.#.#.', '.#.#.', '#####'],
+  'ㅅ': ['..#..', '..#..', '..#..', '.#.#.', '.#.#.', '#...#', '#...#'],
+  'ㅎ': ['..#..', '#####', '.....', '.###.', '#...#', '#...#', '.###.'],
+  'ㅈ': ['#####', '..#..', '..#..', '.#.#.', '.#.#.', '#...#', '#...#'],
+  'ㅊ': ['..#..', '#####', '..#..', '..#..', '.#.#.', '#...#', '#...#'],
+  'ㅇ': ['.###.', '#...#', '#...#', '#...#', '#...#', '#...#', '.###.'],
+  'ㅁ': ['#####', '#...#', '#...#', '#...#', '#...#', '#...#', '#####'],
+  'ㅣ': ['#', '#', '#', '#', '#', '#', '#'],
+  'ㆍ': ['..', '..', '..', '##', '##', '..', '..'],
+  'ㅡ': ['.....', '.....', '.....', '#####', '.....', '.....', '.....'],
+  '⇄': ['...#.', '....#', '#####', '.....', '#####', '#....', '.#...'],
+  '␣': ['.....', '.....', '.....', '.....', '#...#', '#...#', '#####'],
+};
+
 const GLYPH_ALIAS = { '◯': '○', '✕': '×', '✖': '×', '╳': '×', '◁': '◀', '▷': '▶', '▽': '▼', '・': '·', '－': '-', '＋': '+', '／': '/' };
 const normLabel = (text) => [...String(text)].map((ch) => GLYPH_ALIAS[ch] ?? (ch >= 'a' && ch <= 'z' ? ch.toUpperCase() : ch)).join('');
 function trimGlyph(rows) {
@@ -855,14 +902,16 @@ export function renderActionKey({ state = 'normal', scale = 1, palette, wide = 1
   });
 }
 
-export function renderTileKey({ kind = 'num', label = '1', tone, state = 'normal', scale = 1, palette, w = SIZES.num.w, h = SIZES.num.h + 2 } = {}) {
+export function renderTileKey({ kind = 'num', label = '1', sub = '', swap = false, tone, state = 'normal', scale = 1, palette, w = SIZES.num.w, h = SIZES.num.h + 2 } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const W = Math.max(12, Math.round(w)), H = Math.max(12, Math.round(h));
   const role = tone && palette[tone] ? tone : kind === 'ok' ? 'ab' : 'sh';
-  const rows = kind === 'ok' ? textBitmap('OK', BIG) : kind === 'clear' ? textBitmap('CLR', SMALL) : BIG[label];
-  return cached(palette, `tile|${kind}|${label}|${st}|${s}|${W}x${H}|${role}`, () => {
+  const flip = Boolean(swap && sub && fontRows(sub, JAMO_BIG) && fontRows(label, SMALL_KEY));
+  const rows = kind === 'ok' ? textBitmap('OK', BIG) : kind === 'clear' ? textBitmap('CLR', SMALL) : flip ? fontRows(sub, JAMO_BIG) : BIG[label];
+  const subRows = !sub ? null : flip ? fontRows(label, SMALL_KEY) : fontRows(sub, JAMO);
+  return cached(palette, `tile|${kind}|${label}|${sub}|${flip}|${st}|${s}|${W}x${H}|${role}`, () => {
     const art = new Art(W, H);
     const roles = buttonRoles(role, st);
     const pressed = st === 'pressed';
@@ -876,7 +925,21 @@ export function renderTileKey({ kind = 'num', label = '1', tone, state = 'normal
     }
     if (kind === 'ok' && st === 'normal') { art.set(2, 2, roles.hi); art.set(3, 2, roles.hi); art.set(2, 3, roles.hi); }
     const faceBox = { x0: 1, y0: 1 + (pressed ? 1 : 0), x1: W - 2, y1: H - 3 + (pressed ? 1 : 0) };
-    const ink = rows ? stampCentered(art, faceBox, rows, roles.ink) : null;
+    // 천지인 글자: 오른쪽 위 구석(테두리에서 1칸 안). 가운데 숫자와 겹치면 숫자를 그 왼쪽 칸 가운데로.
+    let box = faceBox;
+    if (subRows) {
+      const sw = subRows[0].length;
+      const sx = faceBox.x1 - sw, sy = faceBox.y0 + 1;
+      subRows.forEach((r, y) => [...r].forEach((c, x) => { if (c === '#') art.set(sx + x, sy + y, roles.ink); }));
+      const ib = rows && inkBox(rows);
+      if (ib) {
+        const bw = faceBox.x1 - faceBox.x0 + 1, bh = faceBox.y1 - faceBox.y0 + 1;
+        const x1 = faceBox.x0 + Math.floor((bw - ib.w) / 2) + ib.w - 1;
+        const y0 = faceBox.y0 + Math.floor((bh - ib.h) / 2);
+        if (x1 >= sx - 1 && y0 <= sy + subRows.length) box = { ...faceBox, x1: sx - 2 };
+      }
+    }
+    const ink = rows ? stampCentered(art, box, rows, roles.ink) : null;
     return finish('tile', art, s, palette, {
       kind, label, state: st, faceBox, inkBox: ink,
       hit: { x: 0, y: 0, w: W * s, h: H * s },

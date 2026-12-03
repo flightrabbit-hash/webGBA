@@ -1106,7 +1106,15 @@ async function openScript(path, wgba, info, label, sha) {
     before: el.start,
     lang: i18n.lang(),
     background: getComputedStyle(document.documentElement).getPropertyValue("--screen-bg").trim() || "#000",
-    text: { frame: t("stage.scriptFrame"), tap: t("stage.scriptTap"), navigated: t("status.scriptNavigated"), noRunner: t("status.scriptNoRunner"), exited: t("status.scriptExited") },
+    text: {
+      frame: t("stage.scriptFrame"),
+      tap: t("stage.scriptTap"),
+      navigated: t("status.scriptNavigated"),
+      noRunner: t("status.scriptNoRunner"),
+      exited: t("status.scriptExited"),
+      input: Object.fromEntries(["title", "mode_ko", "mode_en", "mode_EN", "mode_num", "modeTitle", "modeKey", "space", "keyboard", "keyboardTitle", "bad", "full"].map((k) => [k, t(`textInput.${k}`)])),
+    },
+    touch: matchMedia("(pointer: coarse)").matches,
     reserved: scriptReserved(),
     log: (level, line) => {
       if (level === "error" || level === "warn") core.log("WARN", `[게임 ${info.gameId}] ${line}`);

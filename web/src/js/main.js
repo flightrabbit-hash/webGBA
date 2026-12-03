@@ -765,11 +765,15 @@ function saveKeySet(keys) {
   player.setKeys(keyTable());
 }
 
+// 글자 입력 상자(규격 13.8)가 열린 동안은 사용 키에 없는 폰 키도 터치로 누를 수 있게
+const TEXT_ROLES = ["num0", "num1", "num2", "num3", "num4", "num5", "num6", "num7", "num8", "num9", "star", "hash", "clear", "ok", "left", "right", "up", "soft1", "soft2"];
+const touchShown = (b) => b.touch !== "hide" || (state.textKeys && TEXT_ROLES.includes(b.role));
+
 function keyTable() {
   const keys = userKeys();
   for (const b of state.input.buttons) {
     const slot = TOUCH_SLOT[b.role];
-    if (slot && (b.touch !== "hide" || (state.mobile && PHONE_SLOTS.has(slot)))) keys[b.id] = [...(keys[b.id] ?? []), padCode(slot)];
+    if (slot && (touchShown(b) || (state.mobile && PHONE_SLOTS.has(slot)))) keys[b.id] = [...(keys[b.id] ?? []), padCode(slot)];
   }
   keys.RS = [...(keys.RS ?? []), padCode("RS")];
   return keys;
@@ -810,7 +814,32 @@ function saveRs(book) {
 
 /** 지금 게임이 터치 화면에 쓰는 자리(TOUCH_SLOT 값) 묶음. */
 function touchSlots(input = state.input) {
-  return new Set(input.buttons.filter((b) => b.touch !== "hide").map((b) => TOUCH_SLOT[b.role]).filter(Boolean));
+  return new Set(input.buttons.filter(touchShown).map((b) => TOUCH_SLOT[b.role]).filter(Boolean));
+}
+
+const TEXT_INPUT_KEYS = ["title", "mode_ko", "mode_en", "mode_EN", "mode_num", "modeTitle", "modeKey", "space", "keyboard", "keyboardTitle", "bad", "full"];
+const textInputText = () => Object.fromEntries(TEXT_INPUT_KEYS.map((k) => [k, t(`textInput.${k}`)]));
+
+function setTextKeys(on) {
+  if (Boolean(state.textKeys) === on) return;
+  state.textKeys = on;
+  const slots = touchSlots();
+  let changed = false;
+  for (const node of el.pad.querySelectorAll("[data-key]")) {
+    if (EXTRA_PAD.includes(node.dataset.key) || node.dataset.key === "RS") continue;
+    const off = !slots.has(node.dataset.key);
+    if (off !== node.hasAttribute("data-off")) {
+      node.toggleAttribute("data-off", off);
+      changed = true;
+    }
+  }
+  const dirOff = !DIRS.some((name) => slots.has(name));
+  if (dirOff !== el.dpad.hasAttribute("data-off")) {
+    el.dpad.toggleAttribute("data-off", dirOff);
+    changed = true;
+  }
+  player.setKeys(keyTable());
+  if (changed && document.documentElement.dataset.ready) layout();
 }
 
 const skin = new Skin({ pad: el.pad, dpad: el.dpad });
@@ -1137,6 +1166,7 @@ const KEY_TONE = 3;
 
 function applyKeyTone() {
   skin.setKeyTone(state.prefs.keyTone ?? KEY_TONE);
+  skin.setJamo(state.prefs.keyJamo !== false, state.prefs.keyJamoSwap === true);
 }
 
 function applyPlayerPrefs() {
@@ -2855,13 +2885,15 @@ async function openScript(meta, wgba) {
     before: el.canvas.nextSibling,
     lang: i18n.lang(),
     background: getComputedStyle(el.screen).backgroundColor || "#000",
-    text: { frame: t("stage.scriptFrame"), tap: t("stage.scriptTap"), navigated: t("status.scriptNavigated"), noRunner: t("status.scriptNoRunner"), exited: t("status.scriptExited") },
+    text: { frame: t("stage.scriptFrame"), tap: t("stage.scriptTap"), navigated: t("status.scriptNavigated"), noRunner: t("status.scriptNoRunner"), exited: t("status.scriptExited"), input: textInputText() },
     reserved: scriptReserved(),
     log: (level, line) => {
       if (level === "error" || level === "warn") logLine("WARN", `[게임 ${wgba.manifest.id}] ${line}`);
     },
     onFrame: (frame) => (state.scriptFrame = frame),
     onHostKey: frameKey,
+    onTextInput: setTextKeys,
+    touch: coarse.matches,
   });
   let host;
   try {
@@ -5496,6 +5528,21 @@ function renderSettings() {
       ),
       ...padPlacementFields(p),
       switchField(t("web.padCombo"), t("web.padCombo.note"), p.padCombo !== false, (on) => savePrefs({ padCombo: on })),
+      switchField(t("web.keyJamo"), t("web.keyJamo.note"), p.keyJamo !== false, (on) => {
+        savePrefs({ keyJamo: on });
+        applyKeyTone();
+        renderSheet();
+      }),
+      switchField(
+        t("web.keyJamoSwap"),
+        t("web.keyJamoSwap.note"),
+        p.keyJamo !== false && p.keyJamoSwap === true,
+        (on) => {
+          savePrefs({ keyJamoSwap: on });
+          applyKeyTone();
+        },
+        { disabled: p.keyJamo === false },
+      ),
       rsSetting(),
       HAPTIC ? switchField(t("web.vibrate"), t("web.vibrate.note"), p.vibrate, (on) => savePrefs({ vibrate: on })) : null,
       HAPTIC ? switchField(t("web.vibrateDir"), t("web.vibrateDir.note"), p.vibrateDir, (on) => savePrefs({ vibrateDir: on })) : null,

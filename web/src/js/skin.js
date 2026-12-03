@@ -25,6 +25,8 @@ export const KEY_TONES = [1, 2, 3];
 const KEY_GROUPS = { UP: "kd", DOWN: "kd", LEFT: "kd", RIGHT: "kd", STAR: "kn", HASH: "kn" };
 const keyGroup = (name) => KEY_GROUPS[name] ?? (/^N\d$/.test(name) ? "kn" : null);
 const keyLabel = (name) => KEY_LABELS[name] ?? (/^N\d$/.test(name) ? name.slice(1) : name);
+// 천지인 자판(글자 입력 상자 cheonjiin.js 와 같은 배치): * = 모드 바꾸기, # = 띄어쓰기
+export const KEY_JAMO = { N1: "ㅣ", N2: "ㆍ", N3: "ㅡ", N4: "ㄱㅋ", N5: "ㄴㄹ", N6: "ㄷㅌ", N7: "ㅂㅍ", N8: "ㅅㅎ", N9: "ㅈㅊ", N0: "ㅇㅁ", STAR: "⇄", HASH: "␣" };
 const STICK_NAMES = { RIGHT: "right", LEFT: "left", UP: "up", DOWN: "down" };
 const LABEL_KEYS = new Set(["A", "B", "C", "D", "L", "R", "L3", "START", "SELECT"]);
 const LABEL_FONT = "12px Galmuri11";
@@ -426,7 +428,9 @@ export class Skin {
     if (fit) {
       const tone = this.keyTone ? keyGroup(name) : null;
       const palette = tone ? PX.recolorRoles(this.palette, keyTones(this.palette, this.keyTone)) : this.palette;
-      this.paint(host, PX.renderGameButton("tile", { ...fit, label: keyLabel(name), tone, state, scale, palette }));
+      const jamo = this.jamo ?? { on: true, swap: false };
+      const sub = jamo.on ? (KEY_JAMO[name] ?? "") : "";
+      this.paint(host, PX.renderGameButton("tile", { ...fit, label: keyLabel(name), sub, swap: jamo.swap, tone, state, scale, palette }));
       return;
     }
     const part = KEY_PARTS[name];
@@ -450,6 +454,15 @@ export class Skin {
     if (next === this.keyTone) return;
     this.keyTone = next;
     for (const name of Object.keys(KEY_PARTS)) this.drawKey(name);
+  }
+
+  /** 숫자 키 천지인 글자: on = 보임, swap = 천지인 크게 가운데 · 숫자 작게 오른쪽 위. */
+  setJamo(on, swap) {
+    const next = `${Boolean(on)}|${Boolean(on && swap)}`;
+    if (next === this.jamoKey) return;
+    this.jamoKey = next;
+    this.jamo = { on: Boolean(on), swap: Boolean(on && swap) };
+    for (const name of Object.keys(KEY_JAMO)) this.drawKey(name);
   }
 
   drawDir() {

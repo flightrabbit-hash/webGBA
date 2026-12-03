@@ -784,7 +784,34 @@
       exit: (reason) => send({ type: "exit", reason: String(reason ?? "").slice(0, 300) }),
       log: (level, text) => report(level, text),
       net: makeNet(data.net),
+      text: Object.freeze({ open: openText, close: closeText }),
     });
+  }
+
+  // ── 글자 입력 상자(규격 13.8): 한 번에 하나, 호스트가 게임 화면 위에 띄움 ──
+  let textOpen = null;
+  let textSeq = 0;
+  function openText(request = {}) {
+    closeText();
+    const r = request && typeof request === "object" ? request : {};
+    const id = ++textSeq;
+    return new Promise((resolve) => {
+      textOpen = { id, resolve };
+      send({ type: "text", op: "open", id, kind: String(r.kind ?? "field"), text: String(r.text ?? ""), maxChars: r.maxChars | 0, maxBytes: r.maxBytes | 0, mode: String(r.mode ?? "ko"), numeric: r.numeric === true, key: typeof r.key === "string" ? r.key : null });
+    });
+  }
+  function closeText() {
+    if (!textOpen) return;
+    const { id, resolve } = textOpen;
+    textOpen = null;
+    send({ type: "text", op: "close", id });
+    resolve(null);
+  }
+  function onText(data) {
+    if (data.op !== "done" || !textOpen || data.id !== textOpen.id) return;
+    const { resolve } = textOpen;
+    textOpen = null;
+    resolve(typeof data.text === "string" ? data.text : null);
   }
 
   const net = { host: null, onevent: null, onrecv: null, onstate: null, serial: 0 };
@@ -1030,6 +1057,9 @@
         break;
       case "net":
         onNet(data);
+        break;
+      case "text":
+        onText(data);
         break;
       case "audio":
         onAudio(data);

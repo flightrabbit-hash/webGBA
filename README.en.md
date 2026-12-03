@@ -602,6 +602,7 @@ On WebKit (iOS·macOS Safari, every browser on iOS) the sound of mobile games (.
 | `webgba.audioContext()` | A shared `AudioContext` whose volume and pause the frame controls (recommended) |
 | `webgba.ready()` · `webgba.exit(reason)` · `webgba.log(level, text)` | Start-up finished (the host hides the loading screen — shown anyway after 10 seconds) · stop · log |
 | `webgba.net` | Multiplayer — [chapter 7](#7-multiplayer) (7.4). An object when the manifest has `multiplayer`, otherwise `null` (also `null` in an older webGBA without multiplayer, and for a game whose `multiplayer.protocol` is higher than the host knows) |
+| `webgba.text.open(request)` → `Promise<string \| null>` · `webgba.text.close()` | Text input box — [13.8](#138-text-input-box-webgbatext). One at a time (opening a new one answers the previous with `null`); `close()` answers `null` too. `undefined` in an older webGBA |
 
 ##### 4.2.3 Start styles `entry.style`
 
@@ -1738,6 +1739,23 @@ node tools/wgba.mjs check game.wmba   # checks mobile, WMFS, __adf__ and <AID>.j
 
 - Used keys (tool of the wmba-core project): `node tools/keys-usage.mjs <wmba-core.wasm> <app.wmfs> --manifest manifest.json --write` — prints a per-screen table (② screen change · ① compare record) and stores the union in `mobile.keys`. Pack afterwards.
 - Do not distribute a `.wmba` that contains app data, just like a `.wgba` with a ROM (chapter 1, "ROMs and game data").
+
+#### 13.8 Text input box `webgba.text`
+
+When a game asks for text such as a name, the host shows an input box over the game screen (current text · cursor · mode · key layout). While it is open the buttons go to the box and the game sees every button released; buttons still held when it closes reach the game only after they are released.
+
+| Request field | Meaning |
+| --- | --- |
+| `kind` | `"im"` (input method: the game passes keys and inserts the result) · `"field"` (a text field the platform edits) |
+| `text` | Initial text |
+| `maxChars` · `maxBytes` | Most characters · most EUC-KR bytes (Hangul 2, ASCII 1). 0 = no limit |
+| `mode` · `numeric` | First mode `"ko"`·`"en"`·`"num"` · digits only |
+| `key` | Phone key that opened the box (`"0"`–`"9"`), typed into the box once |
+
+- Keys: Cheonjiin Hangul (1 ㅣ · 2 ㆍ · 3 ㅡ · 4 ㄱㅋㄲ · 5 ㄴㄹ · 6 ㄷㅌㄸ · 7 ㅂㅍㅃ · 8 ㅅㅎㅆ · 9 ㅈㅊㅉ · 0 ㅇㅁ; the same consonant key again within 1.2 s gives the next consonant), English multi-tap (2 abc … 9 wxyz, 0 space · 0, 1 symbols), digits. `*` = mode (Hangul → abc → ABC → 123), `#` = space, CLR = delete (one jamo or stroke while composing), ← → = cursor (→ ends composing), OK = confirm, right soft key = cancel. A keyboard (physical or on-screen) types directly; Enter = confirm, Esc = cancel.
+- Only KS X 1001 (EUC-KR) characters and ASCII can go to the game; with any other character the box tells and does not confirm.
+- On the web touch screen, phone keys missing from `mobile.keys` can be pressed while the box is open.
+- wmba-core: the core makes the request (WIPI-C `MC_imHandleInput` on the first text key, WIPI Java `TextFieldComponent`·`TextBoxComponent` on `ShellComponent.show`, SKVM `XTextField` on a text key while focused); the start JS reads it each frame with `Wmba_TextPending`, passes it to `webgba.text.open` and returns the result with `Wmba_TextSubmit`. The core stores the result in the game's encoding (EUC-KR · Java string) and presses a key so the game takes it — the key that opened the box for an input method and `XTextField` (again when the input method buffer of 16 bytes is full), ↓ for an LWC text field (the form moves on and the game reads the field then).
 
 ### 14. Android `.wapk` (spec 1 extension)
 
