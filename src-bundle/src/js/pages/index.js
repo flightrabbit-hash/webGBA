@@ -94,7 +94,7 @@ const BLOG_URL = "https://flightrabbit.tistory.com";
 const KEY_ORDER = ["A", "B", "L", "R", "START", "SELECT", "UP", "DOWN", "LEFT", "RIGHT", "FAST"];
 // 키 설정 창(과 앱 전체 키 저장)에는 C·D 칸도 둔다 — 설명서가 C·D 를 정의하지 않은 게임·게임 없음에서도 미리 지정할 수 있게(기본 빈 상태,
 // 사용자 2026-11-01). 설명서가 C·D 를 정의한 게임은 그 게임의 버튼 목록(keyLayout)을 쓰므로 이 칸은 안 보인다. GBA 게임은 C·D 가 버튼이 아니라 눌러도 입력 비트로 안 간다.
-const SETTINGS_KEY_ORDER = [...KEY_ORDER, "C", "D", "RS"];
+const SETTINGS_KEY_ORDER = [...KEY_ORDER, "C", "D", "RS", "HOSTMENU"];
 
 const state = {
   info: null,
@@ -167,6 +167,7 @@ const player = new AppPlayer({
 });
 
 const journal = new Journal(player);
+player.onMenu = () => togglePause("패드 · 메뉴 키");
 let heldLogged = false;
 
 function noteHold() {
@@ -651,10 +652,10 @@ function applyInput(input) {
 function keyLayout(input = state.input) {
   if (input.gba) return null;
   if (input.system === "gb") {
-    const order = [...KEY_ORDER.filter((name) => name !== "L" && name !== "R"), "RS"];
+    const order = [...KEY_ORDER.filter((name) => name !== "L" && name !== "R"), "RS", "HOSTMENU"];
     return { order, labels: {}, defaults: Object.fromEntries(order.map((name) => [name, [...DEFAULT_KEYS[name]]])), note: t("cfg.keys.gb") };
   }
-  const order = [...input.buttons.map((b) => b.id), "FAST", "RS"];
+  const order = [...input.buttons.map((b) => b.id), "FAST", "RS", "HOSTMENU"];
   const labels = Object.fromEntries(input.buttons.map((b) => [b.id, buttonLabel(b)]));
   return { order, labels, defaults: layoutKeys(input, DEFAULT_KEYS), note: t("cfg.keys.game", { name: state.game?.label || state.game?.name || input.gameId }) };
 }
@@ -1808,6 +1809,7 @@ async function settingsSnapshot() {
     dpadMode: player.dpadMode,
     autoFire: player.autoFire.on,
     autoFireLevel: player.autoFire.level,
+    padRumble: player.rumbleOn,
     slot: slot(),
     netOn: state.prefs.netOn !== false,
     netNick: String(state.prefs.netNick ?? ""),
@@ -1855,6 +1857,7 @@ async function applySettings(next) {
     dpadMode: DPAD_MODES.includes(next.dpadMode) ? next.dpadMode : DPAD_DEFAULT,
     autoFire: next.autoFire === true,
     autoFireLevel: autoFireLevel(next.autoFireLevel),
+    padRumble: next.padRumble !== false,
     slot: next.slot,
     netOn: next.netOn !== false,
     netNick: [...String(next.netNick ?? "").trim()].slice(0, 12).join(""),
@@ -1868,7 +1871,7 @@ async function applySettings(next) {
   if (input.system === "gb") patch.keys = { ...keysFromPrefs(), ...next.keys };
   if (!input.gba && input.gameId) {
     // 설명서가 버튼을 정한 게임: 버튼 키는 그 게임 id 에만, 빨리 감기(호스트 몫)는 앱 전체. 기본과 같으면 기록하지 않음.
-    patch.keys = { ...keysFromPrefs(), FAST: next.keys.FAST ?? [], RS: next.keys.RS ?? [] };
+    patch.keys = { ...keysFromPrefs(), FAST: next.keys.FAST ?? [], RS: next.keys.RS ?? [], HOSTMENU: next.keys.HOSTMENU ?? [] };
     const own = Object.fromEntries(input.buttons.map((b) => [b.id, next.keys[b.id] ?? []]));
     const plain = layoutKeys(input, patch.keys);
     const same = input.buttons.every((b) => own[b.id].join() === (plain[b.id] ?? []).join());
@@ -1911,6 +1914,7 @@ async function applySettings(next) {
   player.fastMute = patch.fastMute;
   player.setDpadMode(dpadFor(state.input, state.prefs));
   player.setAutoFire({ on: patch.autoFire, level: patch.autoFireLevel });
+  player.rumbleOn = patch.padRumble;
   syncControls();
   renderPanel();
   if (!el.start.hidden) renderStart();
@@ -2986,6 +2990,7 @@ async function boot() {
   player.fastMute = Boolean(state.prefs.fastMute);
   player.setDpadMode(state.prefs.dpadMode);
   player.setAutoFire({ on: state.prefs.autoFire === true, level: state.prefs.autoFireLevel ?? AUTO_FIRE_LEVEL });
+  player.rumbleOn = state.prefs.padRumble !== false;
   webviewVersion().then((version) => journal.info("앱", `화면 준비 · WebView2 ${version} · CPU ${navigator.hardwareConcurrency ?? "?"}개 · 화면 ${screen.width}×${screen.height} 배율 ${devicePixelRatio} · 언어 ${i18n.lang()} · pauseWhenHidden ${Boolean(state.info.settings?.pauseWhenHidden)}`));
   if (state.prefs.panel === undefined) state.prefs.panel = "files";
   setMaximized(await win.isMaximized());

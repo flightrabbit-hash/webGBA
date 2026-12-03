@@ -9,7 +9,7 @@ import { BOARD_TEXTS, BoardPanel } from "./app/board-panel.js";
 import { API_PATH, Signal } from "./core/net/signal.js";
 import { readPatch, sha1Hex, WgbpError } from "./core/wgbp.js";
 import { openLoader, runPatchJob } from "./app/patch-loader.js";
-import { audioSessionType, AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_MODES, dpadFor, FRAME_MS, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, layoutKeys, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroBook, macroFrameCount, macroOf, normalizeMacro, Player, slotNames, slotTexts } from "./app/player.js";
+import { audioSessionType, AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_MODES, dpadFor, FRAME_MS, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, layoutKeys, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroBook, macroFrameCount, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts } from "./app/player.js";
 import { GB_SCREEN, kindKey, romKind, romType, systemKind } from "./core/rom-kind.js";
 import * as i18n from "./shell/i18n.js";
 import * as theme from "./shell/theme.js";
@@ -138,6 +138,7 @@ const ROLE_TAP_MS = 120;
 const state = {
   prefs: store.loadPrefs(),
   game: null,
+  gamepads: 0,
   opening: false,
   audioHeld: false,
   sheet: "",
@@ -221,7 +222,7 @@ function button({ label = "", icon = "", title = "", kind = "", onClick, disable
 class WebPlayer extends Player {
   get speed() {
     const base = this.gameSpeed ?? 1;
-    return this.fastHeld ? Math.max(HOLD_SPEED, base) : base;
+    return this.fastHeld || this.fastPad ? Math.max(HOLD_SPEED, base) : base;
   }
 
   ensureAudio() {
@@ -726,8 +727,44 @@ const MOBILE_SCREEN_MIN = 0.5;
 const mobileDrop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--mobile-drop")) || 0;
 const mobileKeypadDrop = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--mobile-keypad-drop-landscape")) || 0;
 
+// 키 · 게임패드 배치(설정 「키 · 게임패드」): GBA · GB = 앱 전체(prefs.keys), 설명서가 버튼을 정한 게임 = 게임 id 별(prefs.gameKeys) — exe 와 같은 규칙.
+const KEY_SET_ORDER = [...KEY_ORDER, "RS", "HOSTMENU"];
+
+function webKeys() {
+  const saved = state.prefs.keys ?? {};
+  const keys = {};
+  for (const name of [...KEY_SET_ORDER, "C", "D"]) keys[name] = Array.isArray(saved[name]) ? saved[name].filter((code) => typeof code === "string" && code).slice(0, 2) : [...(DEFAULT_KEYS[name] ?? [])];
+  return keys;
+}
+
+const savedGameKeys = (input) => (input.gba || !input.gameId ? null : (state.prefs.gameKeys?.[input.gameId] ?? null));
+const userKeys = (input = state.input) => layoutKeys(input, webKeys(), savedGameKeys(input));
+
+function keySet(input = state.input) {
+  if (input.gba) return { order: KEY_SET_ORDER, labels: {}, own: false };
+  if (input.system === "gb") return { order: [...KEY_ORDER.filter((name) => name !== "L" && name !== "R"), "RS", "HOSTMENU"], labels: {}, own: false };
+  return { order: [...input.buttons.map((b) => b.id), "FAST", "RS", "HOSTMENU"], labels: Object.fromEntries(input.buttons.map((b) => [b.id, buttonLabel(b)])), own: Boolean(input.gameId) };
+}
+
+function saveKeySet(keys) {
+  const input = state.input;
+  const set = keySet(input);
+  if (!set.own) {
+    savePrefs({ keys: { ...webKeys(), ...Object.fromEntries(set.order.map((name) => [name, keys[name] ?? []])) } });
+  } else {
+    const global = { ...webKeys(), FAST: keys.FAST ?? [], RS: keys.RS ?? [], HOSTMENU: keys.HOSTMENU ?? [] };
+    const own = Object.fromEntries(input.buttons.map((b) => [b.id, keys[b.id] ?? []]));
+    const plain = layoutKeys(input, global);
+    const gameKeys = { ...(state.prefs.gameKeys ?? {}) };
+    if (input.buttons.every((b) => own[b.id].join() === (plain[b.id] ?? []).join())) delete gameKeys[input.gameId];
+    else gameKeys[input.gameId] = own;
+    savePrefs({ keys: global, gameKeys });
+  }
+  player.setKeys(keyTable());
+}
+
 function keyTable() {
-  const keys = layoutKeys(state.input, DEFAULT_KEYS);
+  const keys = userKeys();
   for (const b of state.input.buttons) {
     const slot = TOUCH_SLOT[b.role];
     if (slot && b.touch !== "hide") keys[b.id] = [...(keys[b.id] ?? []), padCode(slot)];
@@ -1088,6 +1125,7 @@ function applyPlayerPrefs() {
   player.fast = player.gameSpeed !== 1;
   player.setFastMute(Boolean(p.fastMute));
   player.setAutoFire({ on: p.autoFire === true, level: p.autoFireLevel ?? AUTO_FIRE_LEVEL });
+  player.rumbleOn = p.padRumble !== false;
 }
 
 function toast(text, level = "info", ms = TOAST_MS) {
@@ -1350,7 +1388,7 @@ function layout() {
   const height = window.innerHeight;
   const landscape = window.innerWidth > height;
   const mode = padMode();
-  let padOn = mode !== "off" && !state.wapk;
+  let padOn = mode !== "off" && !state.wapk && !padByGamepad();
   const fpDock = !filterUi?.isOpen ? "" : !landscape && padOn ? "pad" : landscape ? "right" : "bottom";
   if (fpDock === "right") padOn = false;
   const fpW = fpDock === "right" ? filterDockWidth(window.innerWidth) : 0;
@@ -3621,9 +3659,19 @@ function toggleRecent() {
   refreshStart();
 }
 
+function padByGamepad() {
+  return state.gamepads > 0 && state.prefs.padAutoHide !== false && !padEditor.editing;
+}
+
 function watchPadLink() {
+  player.onMenu = () => {
+    if (state.game) setMenu(!state.menuOpen);
+  };
   for (const [type, connected] of [["gamepadconnected", true], ["gamepaddisconnected", false]]) {
     window.addEventListener(type, (event) => {
+      const before = state.gamepads;
+      state.gamepads = [...(navigator.getGamepads?.() ?? [])].filter((gp) => gp && (connected || gp.index !== event.gamepad.index)).length || (connected ? 1 : 0);
+      if ((before > 0) !== (state.gamepads > 0)) layout();
       logLine("INFO", gamepadLog(event.gamepad, connected));
       toast(gamepadNote(event.gamepad, connected, t));
     });
@@ -3763,6 +3811,7 @@ function openSheet(name) {
 
 function closeSheet({ fromHistory = false, force = false } = {}) {
   if (!state.sheet) return;
+  stopKeyWait();
   if (state.sheet === "net" && !force && netWin.open) {
     if (fromHistory) state.sheetHistory = false;
     netWin.requestClose();
@@ -5162,6 +5211,122 @@ function nickSetting() {
   return field(t("cfg.netNick"), t("cfg.netNick.note", { name: fallback }), input);
 }
 
+let keyWait = null;
+
+function stopKeyWait() {
+  keyWait?.stop();
+  keyWait = null;
+}
+
+const padPressedNow = () => {
+  const out = new Set();
+  for (const gp of navigator.getGamepads?.() ?? []) if (gp) gp.buttons.forEach((b, i) => b.pressed && out.add(i));
+  return out;
+};
+
+function keysGroup() {
+  stopKeyWait();
+  const set = keySet();
+  const now = userKeys();
+  const keys = Object.fromEntries(set.order.map((name) => [name, [...(now[name] ?? [])].slice(0, 2)]));
+  const grid = make("div", "keyset");
+  const nameOf = (name) => set.labels[name] ?? t(`key.${name}`);
+  const assign = (name, index, code) => {
+    if (code) for (const other of set.order) keys[other] = keys[other].filter((item) => item !== code);
+    const list = [...keys[name]];
+    list[index] = code;
+    keys[name] = list.filter(Boolean);
+    saveKeySet(keys);
+    draw();
+  };
+  const startWait = (name, index) => {
+    stopKeyWait();
+    const before = padPressedNow();
+    let raf = 0;
+    const onKey = (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const code = codeOf(event);
+      stopKeyWait();
+      if (code && code !== "Escape") assign(name, index, code);
+      else draw();
+    };
+    const tick = () => {
+      const pressed = padPressedNow();
+      const fresh = [...pressed].find((i) => !before.has(i));
+      for (const i of [...before]) if (!pressed.has(i)) before.delete(i);
+      if (fresh !== undefined) {
+        stopKeyWait();
+        assign(name, index, `Gamepad:${fresh}`);
+        return;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    window.addEventListener("keydown", onKey, true);
+    keyWait = {
+      name,
+      index,
+      stop: () => {
+        cancelAnimationFrame(raf);
+        window.removeEventListener("keydown", onKey, true);
+      },
+    };
+    draw();
+  };
+  function draw() {
+    grid.replaceChildren();
+    for (const name of set.order) {
+      grid.append(make("span", "keyset__name", nameOf(name)));
+      for (const index of [0, 1]) {
+        const waiting = keyWait?.name === name && keyWait.index === index;
+        const code = keys[name][index] ?? "";
+        const slot = button({ label: waiting ? t("cfg.keys.pressPad") : keyName(code), kind: "small", title: t("web.keys.slotTitle") });
+        slot.classList.add("keyset__slot");
+        slot.classList.toggle("btn--primary", waiting);
+        slot.dataset.key = name;
+        slot.dataset.index = String(index);
+        slot.addEventListener("click", () => {
+          if (!waiting) return startWait(name, index);
+          stopKeyWait();
+          assign(name, index, "");
+        });
+        grid.append(slot);
+      }
+    }
+  }
+  draw();
+  const reset = button({
+    label: t("web.keys.reset"),
+    kind: "small",
+    action: "keys-reset",
+    onClick: () => {
+      stopKeyWait();
+      const base = set.own ? layoutKeys(state.input, DEFAULT_KEYS) : DEFAULT_KEYS;
+      for (const name of set.order) keys[name] = [...(base[name] ?? [])].slice(0, 2);
+      saveKeySet(keys);
+      draw();
+    },
+  });
+  const foot = make("div", "keyset__foot");
+  foot.append(reset);
+  const p = state.prefs;
+  return group(
+    t("web.keys.title"),
+    make("p", "note", t("web.keys.note")),
+    grid,
+    foot,
+    switchField(t("web.padAutoHide"), t("web.padAutoHide.note"), p.padAutoHide !== false, (on) => {
+      savePrefs({ padAutoHide: on });
+      layout();
+    }),
+    switchField(t("cfg.padRumble"), t("cfg.padRumble.note"), p.padRumble !== false, (on) => {
+      savePrefs({ padRumble: on });
+      applyPlayerPrefs();
+    }),
+  );
+}
+
 function renderSettings() {
   el.sheetTitle.textContent = t("cfg.title");
   const p = state.prefs;
@@ -5254,6 +5419,7 @@ function renderSettings() {
       })),
       switchField(t("web.pauseWhenHidden"), t("web.pauseWhenHidden.note"), p.pauseWhenHidden, (on) => savePrefs({ pauseWhenHidden: on })),
     ),
+    keysGroup(),
     group(
       "",
       switchField(t("cfg.netOn"), t("cfg.netOn.note"), p.netOn !== false, (on) => {
@@ -5599,6 +5765,9 @@ function renderRs() {
 }
 
 function keyName(code) {
+  if (!code) return "—";
+  const pad = PAD_CODE_RE.exec(code);
+  if (pad) return t("cfg.keys.padButton", { n: pad[1] });
   if (NAMED_CODES.includes(code)) return t(`keyCode.${code}`);
   if (code.startsWith("Key")) return code.slice(3);
   if (code.startsWith("Digit")) return code.slice(5);
@@ -5612,11 +5781,11 @@ function renderHelp() {
   const list = make("dl", "keys");
   if (state.input.gba || state.input.system === "gb") {
     for (const name of KEY_ORDER.filter((key) => state.input.gba || (key !== "L" && key !== "R"))) {
-      list.append(make("dt", "", t(`key.${name}`)), make("dd", "", (DEFAULT_KEYS[name] ?? []).map(keyName).join(" · ")));
+      list.append(make("dt", "", t(`key.${name}`)), make("dd", "", (userKeys()[name] ?? []).map(keyName).join(" · ") || "—"));
     }
   } else {
     // 설명서가 버튼을 정한 게임: 그 게임의 버튼만(설명서 label, 없으면 GBA 이름·id) + 빨리 감기
-    const keys = layoutKeys(state.input, DEFAULT_KEYS);
+    const keys = userKeys();
     for (const b of state.input.buttons) list.append(make("dt", "", buttonLabel(b)), make("dd", "", (keys[b.id] ?? []).map(keyName).join(" · ") || "—"));
     list.append(make("dt", "", t("key.FAST")), make("dd", "", keys.FAST.map(keyName).join(" · ")));
   }

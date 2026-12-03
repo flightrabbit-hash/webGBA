@@ -17,6 +17,7 @@ const ENV_FUNCTIONS = new Set([
   "emscripten_notify_memory_growth",
   "_abort_js",
   "abort",
+  "Web_Rumble",
 ]);
 
 const WASI_FUNCTIONS = new Set([
@@ -144,6 +145,7 @@ class WebHost {
     this.rom = null;
     this.lines = new Map();
     this.halted = "";
+    this.onRumble = null;
     // 화면 크기(설명서 screen, 없으면 GBA). Web_GetFramebuffer 는 width × height × 4 바이트 RGBA.
     this.ownScreen = Boolean(options.screen);
     this.width = options.screen?.width ?? SCREEN_W;
@@ -181,6 +183,9 @@ class WebHost {
     const env = {
       emscripten_asm_const_int: () => 0,
       emscripten_notify_memory_growth: () => {},
+      Web_Rumble: (strong, weak, ms) => {
+        host.onRumble?.(strong & 255, weak & 255, ms >>> 0);
+      },
       emscripten_date_now: () => Date.now(),
       emscripten_get_now: () => performance.now(),
       _emscripten_throw_longjmp: () => {

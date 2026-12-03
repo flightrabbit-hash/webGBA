@@ -156,6 +156,7 @@ export const DEFAULT_KEYS = {
   C: [],
   D: [],
   RS: [],
+  HOSTMENU: [],
 };
 
 /**
@@ -167,11 +168,11 @@ export function layoutKeys(layout, global = DEFAULT_KEYS, saved = null) {
   const clone = (list) => (Array.isArray(list) ? list.filter((code) => typeof code === "string" && code) : []);
   if (layout.gba) {
     const out = {};
-    for (const name of [...BUTTONS, "FAST", "RS"]) out[name] = clone(global[name] ?? DEFAULT_KEYS[name]);
+    for (const name of [...BUTTONS, "FAST", "RS", "HOSTMENU"]) out[name] = clone(global[name] ?? DEFAULT_KEYS[name]);
     return out;
   }
-  const out = { FAST: clone(global.FAST ?? DEFAULT_KEYS.FAST), RS: clone(global.RS ?? DEFAULT_KEYS.RS) };
-  const taken = new Set([...out.FAST, ...out.RS]);
+  const out = { FAST: clone(global.FAST ?? DEFAULT_KEYS.FAST), RS: clone(global.RS ?? DEFAULT_KEYS.RS), HOSTMENU: clone(global.HOSTMENU ?? DEFAULT_KEYS.HOSTMENU) };
+  const taken = new Set([...out.FAST, ...out.RS, ...out.HOSTMENU]);
   const take = (list) => list.filter((code) => !taken.has(code) && taken.add(code));
   for (const b of layout.buttons) {
     const own = Array.isArray(saved?.[b.id]) ? saved[b.id] : b.keys;
@@ -216,6 +217,21 @@ export function slotNames(input, language = lang()) {
 }
 
 const AXIS_RE = /^([+-]?)axis(\d)$/;
+
+// 표준 배치가 아닌 패드(mapping "" — 안드로이드 · 파이어폭스 · 일부 블루투스)의 십자키 hat = axes[9] 한 축 8방향(-1 = 위부터 시계 방향 2/7 간격, 가운데 = 범위 밖).
+export const HAT_AXIS = 9;
+const HAT_STEPS = [["up"], ["up", "right"], ["right"], ["down", "right"], ["down"], ["down", "left"], ["left"], ["up", "left"]];
+
+export function hatDirs(gp) {
+  if (!gp || gp.mapping === "standard") return [];
+  const value = gp.axes?.[HAT_AXIS];
+  if (typeof value !== "number" || value < -1.05 || value > 1.05) return [];
+  const step = Math.round(((value + 1) * 7) / 2);
+  if (Math.abs(-1 + (step * 2) / 7 - value) > 0.08) return [];
+  return HAT_STEPS[step] ?? [];
+}
+
+export const RUMBLE_MAX_MS = 5000;
 
 /** 버튼의 게임패드 배치 → 판정 함수 하나(표준 매핑 버튼 번호, 축은 ±0.5 넘으면). */
 function padTest(list) {
@@ -343,6 +359,12 @@ export class Player {
     this.padMute = false;
     this.rsPads = [];
     this.rsPadDown = false;
+    this.fastPads = [];
+    this.fastPad = false;
+    this.menuPads = [];
+    this.menuPadDown = false;
+    this.onMenu = null;
+    this.rumbleOn = true;
     this.macro = [];
     this.macroMasks = [];
     this.macroPlay = null;
@@ -563,10 +585,46 @@ export class Player {
     return ((macro & this.dirMask ? keys & ~this.dirMask : keys) | macro) >>> 0;
   }
 
+  padPressed(list) {
+    if (!list.length || this.padMute) return false;
+    for (const gp of navigator.getGamepads ? navigator.getGamepads() : []) if (gp && list.some((i) => gp.buttons[i]?.pressed)) return true;
+    return false;
+  }
+
+  // 빨리 감기 · 메뉴 게임패드 버튼(키 설정 Gamepad:N). 메뉴는 멈춘 동안에도 읽는다(tick 맨 앞).
+  menuPadTick() {
+    if (!this.menuPads.length) return;
+    const down = this.padPressed(this.menuPads);
+    if (down === this.menuPadDown) return;
+    this.menuPadDown = down;
+    if (down) this.onMenu?.();
+  }
+
+  /** 게임패드 진동(Gamepad vibrationActuator — 크롬 · 엣지 · exe). strong · weak 0~1, ms. 진동한 패드 수. */
+  rumble(strong, weak = strong, ms = 200) {
+    if (!this.rumbleOn || this.padMute) return 0;
+    const unit = (v) => Math.min(1, Math.max(0, Number(v) || 0));
+    const duration = Math.min(RUMBLE_MAX_MS, Math.max(0, Math.round(Number(ms) || 0)));
+    let count = 0;
+    for (const gp of navigator.getGamepads ? navigator.getGamepads() : []) {
+      const act = gp?.vibrationActuator;
+      if (!act || typeof act.playEffect !== "function") continue;
+      try {
+        act.playEffect("dual-rumble", { duration, strongMagnitude: unit(strong), weakMagnitude: unit(weak) })?.catch?.(() => {});
+        count++;
+      } catch {}
+    }
+    return count;
+  }
+
   rsPadTick() {
+    const fast = this.padPressed(this.fastPads);
+    if (fast !== this.fastPad) {
+      this.fastPad = fast;
+      this.pushScript();
+    }
     if (!this.rsPads.length) return;
-    let down = false;
-    if (!this.padMute) for (const gp of navigator.getGamepads ? navigator.getGamepads() : []) if (gp && this.rsPads.some((i) => gp.buttons[i]?.pressed)) down = true;
+    const down = this.padPressed(this.rsPads);
     if (down === this.rsPadDown) return;
     this.rsPadDown = down;
     if (down) this.macroPress();
@@ -615,30 +673,50 @@ export class Player {
     return out >>> 0;
   }
 
-  /** keys = { 버튼 id: [KeyboardEvent.code…], FAST: [...] } — 지금 버튼 목록에 있는 id 만 쓴다. */
+  /**
+   * keys = { 버튼 id: [code…], FAST · HOSTMENU · RS: [...] } — 지금 버튼 목록에 있는 id 만 쓴다. code = KeyboardEvent.code 또는 `Gamepad:N`(표준 배치 버튼 번호).
+   * 사용자가 게임패드 버튼을 지정한 버튼은 그 번호(+ 기본 축)만, 아니면 기본 배치(role · 설명서 pad)에서 다른 자리가 가져간 번호를 뺀 것.
+   */
   setKeys(keys) {
     this.keys = keys;
     this.keymap = new Map();
+    const padsOf = (codes) => (codes ?? []).map((code) => PAD_CODE_RE.exec(code)).filter(Boolean).map((m) => Number(m[1]));
+    const put = (codes, hit) => {
+      for (const code of codes ?? []) if (!PAD_CODE_RE.test(code)) this.keymap.set(code, hit);
+    };
+    const own = new Map();
     for (const [id, mask] of this.bitOf) {
-      for (const code of keys[id] ?? []) this.keymap.set(code, mask);
+      put(keys[id], mask);
+      const pads = padsOf(keys[id]);
+      if (pads.length) own.set(mask, [...(own.get(mask) ?? []), ...pads]);
     }
-    for (const code of keys.FAST ?? []) this.keymap.set(code, "FAST");
-    this.rsPads = [];
-    for (const code of keys.RS ?? []) {
-      const pad = PAD_CODE_RE.exec(code);
-      if (pad) this.rsPads.push(Number(pad[1]));
-      else this.keymap.set(code, "RS");
-    }
+    put(keys.FAST, "FAST");
+    put(keys.HOSTMENU, "MENU");
+    put(keys.RS, "RS");
+    this.rsPads = padsOf(keys.RS);
+    this.fastPads = padsOf(keys.FAST);
+    this.menuPads = padsOf(keys.HOSTMENU);
     this.rsPadDown = false;
-    this.padMap = this.padLists.map(([mask, list]) => [mask, list.filter((p) => !this.rsPads.includes(p))]).filter(([, list]) => list.length).map(([mask, list]) => [mask, padTest(list)]);
+    this.fastPad = false;
+    this.menuPadDown = false;
+    const taken = new Set([...this.rsPads, ...this.fastPads, ...this.menuPads, ...[...own.values()].flat()]);
+    const defaults = new Map(this.padLists);
+    this.padMap = [...new Set(this.bitOf.values())]
+      .map((mask) => {
+        const list = defaults.get(mask) ?? [];
+        return [mask, own.has(mask) ? [...own.get(mask), ...list.filter((p) => typeof p === "string")] : list.filter((p) => typeof p === "string" || !taken.has(p))];
+      })
+      .filter(([, list]) => list.length)
+      .map(([mask, list]) => [mask, padTest(list)]);
     this.releaseAll();
   }
 
   padBits() {
     let bits = 0;
-    if (!this.padMap.length || this.padMute) return 0;
+    if ((!this.padMap.length && !this.dirMask) || this.padMute) return 0;
     for (const gp of navigator.getGamepads ? navigator.getGamepads() : []) {
       if (!gp) continue;
+      for (const dir of hatDirs(gp)) bits |= this.dirs[dir] ?? 0;
       for (const [mask, test] of this.padMap) if (!(bits & mask) && test(gp)) bits |= mask;
     }
     return bits;
@@ -657,7 +735,7 @@ export class Player {
     let fast = false;
     for (const hit of this.down.values()) {
       if (hit === "FAST") fast = true;
-      else if (hit !== "RS") bits |= hit;
+      else if (hit !== "RS" && hit !== "MENU") bits |= hit;
     }
     this.fastHeld = fast;
     return bits;
@@ -665,7 +743,7 @@ export class Player {
 
   // ② keyboard "raw" 게임은 실제 키보드(event 가 있음)를 그대로 넘긴다 — 빨리 감기 키만 호스트 몫, 터치·게임패드는 버튼으로.
   rawKey(code, event, down) {
-    if (!event || !this.host?.script || !this.host.raw || this.keymap.get(code) === "FAST" || this.keymap.get(code) === "RS") return false;
+    if (!event || !this.host?.script || !this.host.raw || ["FAST", "RS", "MENU"].includes(this.keymap.get(code))) return false;
     if (this.running && !this.paused) this.host.rawKey(event, down);
     return true;
   }
@@ -676,6 +754,10 @@ export class Player {
     if (hit === undefined) return false;
     if (this.down.has(code)) return true;
     this.down.set(code, hit);
+    if (hit === "MENU") {
+      this.onMenu?.();
+      return true;
+    }
     if (hit === "RS") {
       this.macroPress();
       return true;
@@ -697,6 +779,7 @@ export class Player {
     const hit = this.down.get(code);
     if (hit === undefined) return this.keymap.has(code);
     this.down.delete(code);
+    if (hit === "MENU") return true;
     if (hit === "RS") {
       if (![...this.down.values()].includes("RS")) this.macroRelease();
       return true;
@@ -712,6 +795,7 @@ export class Player {
     this.down.clear();
     this.held = 0;
     this.fastHeld = false;
+    this.fastPad = false;
     this.pressed = 0;
     this.dropped = 0;
     this.released = 0;
@@ -926,6 +1010,7 @@ export class Player {
   async start({ host, saveId, game, net = null }) {
     await this.stop();
     this.host = host;
+    host.onRumble = (strong, weak, ms) => this.rumble(strong / 255, weak / 255, ms);
     this.net.attach(host, net ?? {});
     this.saveId = saveId;
     this.game = game;
@@ -1035,7 +1120,7 @@ export class Player {
   }
 
   get speed() {
-    return this.fast || this.fastHeld ? this.fastScale : 1;
+    return this.fast || this.fastHeld || this.fastPad ? this.fastScale : 1;
   }
 
   audioFactor(speed) {
@@ -1127,6 +1212,8 @@ export class Player {
     const dt = Math.min(gap, 100);
     this.last = now;
     const m = this.meter;
+    this.menuPadTick();
+    if (!this.running) return;
     if (this.paused || this.netHold) {
       if (m) m.skip = true;
       return;

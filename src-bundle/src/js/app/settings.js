@@ -71,6 +71,7 @@ const FIELDS = [
       { key: "dpadMode", type: "radio", default: DPAD_DEFAULT, options: ["both", "opposite", "latest"] },
       { key: "autoFire", default: false },
       { key: "autoFireLevel", type: "level", min: 1, max: AUTO_FIRE_RATES.length, default: AUTO_FIRE_LEVEL, requires: "autoFire" },
+      { key: "padRumble", default: true },
       { key: "slot", type: "number", min: 1, max: 9, default: 1 },
     ],
   },
@@ -221,7 +222,7 @@ function waitPad() {
   };
   const before = pressedNow();
   const tick = () => {
-    if (!waiting || waiting.name !== "RS") return stopPadWait();
+    if (!waiting) return stopPadWait();
     const now = pressedNow();
     const fresh = [...now].find((i) => !before.has(i));
     for (const i of [...before]) if (!now.has(i)) before.delete(i);
@@ -600,13 +601,13 @@ function drawKeys() {
       slot.className = "keys__slot";
       const isWaiting = waiting && waiting.name === name && waiting.index === index;
       slot.classList.toggle("is-waiting", Boolean(isWaiting));
-      slot.textContent = isWaiting ? t(name === "RS" ? "cfg.keys.pressPad" : "cfg.keys.press") : hooks.keyName(keys[name][index]);
+      slot.textContent = isWaiting ? t("cfg.keys.pressPad") : hooks.keyName(keys[name][index]);
       slot.title = t("cfg.keys.slotTitle");
       slot.dataset.key = name;
       slot.addEventListener("click", () => {
         waiting = { name, index };
         drawKeys();
-        if (name === "RS") waitPad();
+        waitPad();
       });
       slot.addEventListener("contextmenu", (event) => {
         event.preventDefault();

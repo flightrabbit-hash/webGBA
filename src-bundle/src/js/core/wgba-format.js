@@ -346,7 +346,7 @@ export function resolveInput(manifest) {
 }
 
 /** ① 가 쓸 수 있는 가져오기(web-host.js 와 같은 목록 + webgba.v1). */
-export const WEBAPI_ENV = Object.freeze(["emscripten_asm_const_int", "emscripten_resize_heap", "_emscripten_throw_longjmp", "emscripten_date_now", "emscripten_get_now", "emscripten_notify_memory_growth", "_abort_js", "abort"]);
+export const WEBAPI_ENV = Object.freeze(["emscripten_asm_const_int", "emscripten_resize_heap", "_emscripten_throw_longjmp", "emscripten_date_now", "emscripten_get_now", "emscripten_notify_memory_growth", "Web_Rumble", "_abort_js", "abort"]);
 export const WEBAPI_WASI = Object.freeze(["fd_write", "fd_read", "fd_close", "fd_seek", "fd_sync", "fd_fdstat_get", "environ_get", "environ_sizes_get", "proc_exit", "clock_time_get", "random_get"]);
 export const WEBAPI_REQUIRED = Object.freeze(["memory", "Web_Init", "Web_RunFrame", "Web_GetFramebuffer"]);
 export const WEBAPI_NET = Object.freeze(["Web_NetWanted", "Web_NetEvent", "Web_NetOut", "Web_NetOutLen", "Web_NetOutClear", "Web_NetInBuffer", "Web_NetIn"]);
