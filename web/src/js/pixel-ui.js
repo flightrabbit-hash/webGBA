@@ -796,15 +796,14 @@ export function renderPill({ label = 'START', text = '', state = 'normal', scale
   });
 }
 
-export function renderKeypadKey({ label = '1', state = 'normal', scale = 1, palette, wide = 1, tall = 1, tone = 'sh' } = {}) {
+export function renderKeypadKey({ label = '1', state = 'normal', scale = 1, palette, wide = 1, tall = 1 } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const W = stretchLen(SIZES.num.w, wide), H = stretchLen(SIZES.num.h, tall);
-  const role = palette[tone] ? tone : 'sh';
-  return cached(palette, `num|${label}|${st}|${s}|${W}x${H}${role === 'sh' ? '' : `|${role}`}`, () => {
+  return cached(palette, `num|${label}|${st}|${s}|${W}x${H}`, () => {
     const inside = roundRectInside(W, H, 4, 4, 4, 4);
-    const roles = buttonRoles(role, st);
+    const roles = buttonRoles('sh', st);
     const { art, faceBox } = extrude({
       W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
     });
@@ -856,25 +855,31 @@ export function renderActionKey({ state = 'normal', scale = 1, palette, wide = 1
   });
 }
 
-export function renderPhoneKey({ kind = 'ok', state = 'normal', scale = 1, palette, wide = 1, tall = 1, tone } = {}) {
+export function renderTileKey({ kind = 'num', label = '1', tone, state = 'normal', scale = 1, palette, w = SIZES.num.w, h = SIZES.num.h + 2 } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
-  const ok = kind === 'ok';
-  const W = stretchLen(SIZES.num.w, wide), H = stretchLen(SIZES.num.h, tall);
-  const role = tone && palette[tone] ? tone : ok ? 'ab' : 'sh';
-  return cached(palette, `phone|${ok ? 'ok' : 'clear'}|${st}|${s}|${W}x${H}|${role}`, () => {
-    const inside = roundRectInside(W, H, 4, 4, 4, 4);
+  const W = Math.max(12, Math.round(w)), H = Math.max(12, Math.round(h));
+  const role = tone && palette[tone] ? tone : kind === 'ok' ? 'ab' : 'sh';
+  const rows = kind === 'ok' ? textBitmap('OK', BIG) : kind === 'clear' ? textBitmap('CLR', SMALL) : BIG[label];
+  return cached(palette, `tile|${kind}|${label}|${st}|${s}|${W}x${H}|${role}`, () => {
+    const art = new Art(W, H);
     const roles = buttonRoles(role, st);
-    const gloss = new Set([3 * W + 4, 3 * W + 5, 4 * W + 3]);
-    const { art, faceBox } = extrude({
-      W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
-      decor: (x, y) => (ok && st !== 'disabled' && gloss.has(y * W + x) ? roles.hi : null),
-    });
-    const ink = stampCentered(art, faceBox, ok ? textBitmap('OK', BIG) : textBitmap('CLR', SMALL), roles.ink);
-    return finish(ok ? 'phoneOk' : 'phoneClear', art, s, palette, {
-      label: ok ? 'OK' : 'CLR', state: st, faceBox, inkBox: ink,
-      hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
+    const pressed = st === 'pressed';
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if ((x === 0 || x === W - 1) && (y === 0 || y === H - 1)) continue;
+      let r = roles.face;
+      if (pressed) { if (y === 0 || x === 0) r = roles.lo; }
+      else if (y === 0 || x === 0) r = roles.hi;
+      else if (x === W - 1 || y >= H - 2) r = roles.lo;
+      art.set(x, y, r);
+    }
+    if (kind === 'ok' && st === 'normal') { art.set(2, 2, roles.hi); art.set(3, 2, roles.hi); art.set(2, 3, roles.hi); }
+    const faceBox = { x0: 1, y0: 1 + (pressed ? 1 : 0), x1: W - 2, y1: H - 3 + (pressed ? 1 : 0) };
+    const ink = rows ? stampCentered(art, faceBox, rows, roles.ink) : null;
+    return finish('tile', art, s, palette, {
+      kind, label, state: st, faceBox, inkBox: ink,
+      hit: { x: 0, y: 0, w: W * s, h: H * s },
     });
   });
 }
@@ -896,8 +901,7 @@ export function renderGameButton(name, opts = {}) {
     case 'soft': return renderPill({ ...opts, label: opts.label === 'R' ? 'R' : 'L' });
     case 'clear': return renderPill({ ...opts, label: 'CLR' });
     case 'clearKey': return renderClearKey(opts);
-    case 'phoneOk': return renderPhoneKey({ ...opts, kind: 'ok' });
-    case 'phoneClear': return renderPhoneKey({ ...opts, kind: 'clear' });
+    case 'tile': return renderTileKey(opts);
     case 'stick': return renderStickBase(opts);
     case 'knob': return renderStickKnob(opts);
     default: throw new Error(`pixel-ui: 모르는 버튼: ${name}`);

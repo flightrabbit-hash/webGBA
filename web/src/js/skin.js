@@ -20,7 +20,6 @@ const TOOL_ICONS = {
 const TOOL_DANGER = new Set(["btnQuit"]);
 
 const KEY_PARTS = { A: "a", B: "b", C: "c", D: "d", L: "l", R: "r", L3: "l3", START: "start", SELECT: "select", RS: "rs", OK: "action", SOFT1: "soft", SOFT2: "soft", CLEAR: "clearKey", N1: "num", N2: "num", N3: "num", N4: "num", N5: "num", N6: "num", N7: "num", N8: "num", N9: "num", STAR: "num", N0: "num", HASH: "num", UP: "num", DOWN: "num", LEFT: "num", RIGHT: "num" };
-const PHONE_PARTS = { OK: "phoneOk", CLEAR: "phoneClear", SOFT1: "num", SOFT2: "num" };
 const KEY_LABELS = { STAR: "*", HASH: "#", UP: "▲", DOWN: "▼", LEFT: "◀", RIGHT: "▶", SOFT1: "L", SOFT2: "R" };
 export const KEY_TONES = [1, 2, 3];
 const KEY_GROUPS = { UP: "kd", DOWN: "kd", LEFT: "kd", RIGHT: "kd", STAR: "kn", HASH: "kn" };
@@ -300,11 +299,11 @@ export class Skin {
 
   // part(렌더 이름) → recolorRoles 역할. A·B = ab, C·D = cd, L·R·키패드 = sh, START·SELECT·소프트 = pill, RS = rs, 방향 = btn.
   roleOf(part) {
-    if (part === "a" || part === "b" || part === "action" || part === "phoneOk") return "ab";
+    if (part === "a" || part === "b" || part === "action") return "ab";
     if (part === "c" || part === "d") return "cd";
     if (part === "start" || part === "select" || part === "soft") return "pill";
     if (part === "rs") return "rs";
-    if (part === "l" || part === "r" || part === "l3" || part === "num" || part === "clearKey" || part === "phoneClear") return "sh";
+    if (part === "l" || part === "r" || part === "l3" || part === "num" || part === "clearKey") return "sh";
     return "btn";
   }
 
@@ -422,25 +421,28 @@ export class Skin {
     const host = this.pad.querySelector(`[data-key="${name}"]`);
     if (!host) return;
     const state = this.down.has(name) ? "pressed" : "normal";
-    const fit = this.fitOf(name);
-    const part = fit?.part ?? KEY_PARTS[name];
     const scale = this.effScale(name, this.art);
+    const fit = this.fitOf(name);
+    if (fit) {
+      const tone = this.keyTone ? keyGroup(name) : null;
+      const palette = tone ? PX.recolorRoles(this.palette, keyTones(this.palette, this.keyTone)) : this.palette;
+      this.paint(host, PX.renderGameButton("tile", { ...fit, label: keyLabel(name), tone, state, scale, palette }));
+      return;
+    }
+    const part = KEY_PARTS[name];
     const st = this.stretch[name];
-    const wide = fit ? fit.wide : st?.x > 1 ? st.x : 1;
-    const tall = fit ? fit.tall : st?.y > 1 ? st.y : 1;
+    const wide = st?.x > 1 ? st.x : 1;
+    const tall = st?.y > 1 ? st.y : 1;
     // 둥근 사각형 부품은 칸 수를 늘려 그리고(픽셀 그대로), 둥근 A·B·C·D 는 그림을 가운데 두고 상자만 넓힌다.
     const round = part === "a" || part === "b" || part === "c" || part === "d";
-    const tone = fit && this.keyTone ? keyGroup(name) : null;
-    const palette = tone ? PX.recolorRoles(this.palette, keyTones(this.palette, this.keyTone)) : this.paletteFor(part, name);
-    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? "", state, scale, palette, ...(tone ? { tone } : {}), ...(round ? {} : { wide, tall }) });
+    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? "", state, scale, palette: this.paletteFor(part, name), ...(round ? {} : { wide, tall }) });
     this.paint(host, render, round ? { minW: Math.round(render.width * wide), minH: Math.round(render.height * tall) } : {});
   }
 
   fitOf(name) {
     const fit = this.keyFit;
-    if (!fit || !(PHONE_PARTS[name] || KEY_PARTS[name] === "num")) return null;
-    const w = name === "CLEAR" && fit.clrW ? fit.clrW : fit.w;
-    return { part: PHONE_PARTS[name] ?? "num", wide: w / PX.SIZES.num.w, tall: fit.h / PX.SIZES.num.h };
+    if (!fit || !(name === "OK" || name === "CLEAR" || name === "SOFT1" || name === "SOFT2" || KEY_PARTS[name] === "num")) return null;
+    return { kind: name === "OK" ? "ok" : name === "CLEAR" ? "clear" : "num", w: name === "CLEAR" && fit.clrW ? fit.clrW : fit.w, h: fit.h };
   }
 
   setKeyTone(scheme) {
