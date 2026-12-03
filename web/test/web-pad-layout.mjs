@@ -139,6 +139,11 @@ async function softChecks(view) {
   const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom" } });
   try {
     await openGame(page);
+    // 저장된 직접 배치가 없으면 wmba 는 피처폰 키패드(0.14.2) — 지금 배치(조이스틱 + 키패드)의 기본 자리를 재려고 끔(편집 시작 때 앱이 하는 것과 같음).
+    await page.evaluate(() => {
+      window.webgba.state.phoneOff = true;
+      window.webgba.layout();
+    });
     const plain = await boxes(page);
     await page.evaluate(() => window.webgba.padEditor.startEdit(innerWidth > innerHeight));
     await page.waitForTimeout(150);
@@ -182,13 +187,18 @@ async function legacyChecks(view) {
     const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom" } });
     try {
       await openGame(page);
+      await page.evaluate(() => {
+        window.webgba.state.phoneOff = true;
+        window.webgba.layout();
+      });
       return await boxes(page);
     } finally {
       await context.close();
     }
   })();
   const padLayout = { "dir,keypad": { [orient]: { controls: { dir: { x: 0.25, y: landscape ? 0.6 : 0.78 }, keypad: { x: 0.72, y: landscape ? 0.6 : 0.8, scale: 1.25 } } } } };
-  const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout } });
+  // wmbaKeysVersion 2 = 0.14.2 뒤에 저장한 배치(옛 버전 값이면 처음 열 때 wmba 배치를 지움 — 설계 42절)
+  const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout, wmbaKeysVersion: 2 } });
   try {
     await openGame(page);
     const got = await boxes(page);

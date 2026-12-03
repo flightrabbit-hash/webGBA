@@ -1460,7 +1460,7 @@ function layout() {
   const face = landscape ? FACE.landscape : FACE.portrait;
   const mobile = Boolean(state.mobile);
   if (padEditor.editing) state.phoneOff = false;
-  const phone = padOn && !overlay && mobile && !(landscape && (boardOpen || fpDock)) && padEditor.placement() === "default" && !padEditor.editing && !state.phoneOff;
+  const phone = padOn && !overlay && mobile && !(landscape && (boardOpen || fpDock)) && !padEditor.freeActive(landscape) && !padEditor.editing && !state.phoneOff;
   let fitKeys = null;
   if (body.hasAttribute("data-phonepad") !== phone) body.toggleAttribute("data-phonepad", phone);
   state.phonePad = phone;
