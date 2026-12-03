@@ -152,11 +152,17 @@ const TEST = fs.existsSync(path.join(opt.feeds, "local.patchtest")) ? latest("lo
   const ham = (await library(page)).find((r) => r.id === "local.hamtaro3");
   check(ranB && ham?.sha1 === HAM.wgba.sha1 && ham.version === HAM.version, `햄토리 ${ham?.version} SHA-1 ${ham?.sha1?.slice(0, 8)} = 공개 ${HAM.version}(866e940a)`);
 
-  // C. 파이어레드 다시 = 모두 이미 있음 → 창 없이 원본 실행
+  // C. 파이어레드 다시 = 모두 이미 있음 → 창(줄마다 「실행」, 오른쪽 「실행」, 체크 없음) → 원본 실행 (0.14.2 요청 17)
   await pick(page, opt.firered);
-  const noC = await noDialog(page);
+  const upC = await dialogUp(page);
+  const listC = upC ? await rows(page) : [];
+  const titleC = upC ? await page.textContent("#dialogTitle") : "";
+  const goC = upC ? (await page.textContent('#dialog [data-action="patch-go"]')).trim() : "";
+  check(upC && listC.length && listC.every((r) => /이미 있음/.test(r.meta)) && /만든 게임/.test(titleC) && goC === "실행", `모두 이미 있음 = 창 「${titleC}」 · ${listC.map((r) => `${r.name}(${r.meta})`).join(", ")} · 버튼 「${goC}」`);
+  if (upC) await page.screenshot({ path: path.join(opt.shots, "web_patch_have.png") });
+  if (upC) await page.click('#dialog [data-action="patch-skip"]');
   const ranC = await playing(page);
-  check(noC && ranC && (await library(page)).some((r) => r.sha1 === sha1(opt.firered)), "모두 이미 있음 = 창 없이 원본 가져오기 · 실행");
+  check(ranC && (await library(page)).some((r) => r.sha1 === sha1(opt.firered)), "모두 이미 있음 + 원본 실행 = 원본 가져오기 · 실행");
 
   // D. 도시락 원본 + 「이 롬은 다시 묻지 않기」 + 원본 실행 → 다시 열면 창 없음
   await pick(page, opt.bento);

@@ -2852,10 +2852,6 @@ async function offerPatches(path) {
   const have = await updater.games([...updatePaths(), ...(await packFilesIn(dirOf(path))), ...(state.info?.appDir ? await packFilesIn(state.info.appDir) : [])]);
   for (const offer of offers) if (have.has(offer.id)) offer.exists = have.get(offer.id);
   const line = offers.map((offer) => `${offer.id} ${offer.version}${offer.exists ? `(있음 ${offer.exists.version})` : ""}`).join(", ");
-  if (offers.every((offer) => offer.exists)) {
-    core.log("INFO", `패치 안내 안 함(모두 있음) ${baseOf(path)} → ${line}`);
-    return null;
-  }
   if (!el.layer.hidden) {
     core.log("INFO", `패치 안내 건너뜀(다른 창) ${baseOf(path)}`);
     return null;

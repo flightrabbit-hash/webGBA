@@ -77,6 +77,7 @@ export function createPatchPicker(d) {
       running: false,
       result: null,
     }));
+    const have = items.every((item) => item.exists);
     let left = null;
     let go = null;
     let abort = null;
@@ -138,11 +139,11 @@ export function createPatchPicker(d) {
         }
         left.disabled = false;
         setLabel(left, done.length ? d.labels.close : d.labels.skip);
-        setLabel(go, done.length ? d.labels.play : d.labels.install(chosen, total));
-        go.disabled = !done.length && chosen === 0;
+        setLabel(go, done.length || have ? d.labels.play : d.labels.install(chosen, total));
+        go.disabled = !done.length && !have && chosen === 0;
       },
     });
-    if (items.length === 1) picker.node.classList.add("upick--single");
+    if (items.length === 1 || have) picker.node.classList.add("upick--single");
     const onLeft = () => {
       if (picker.busy) {
         stopping = true;
@@ -155,11 +156,12 @@ export function createPatchPicker(d) {
     const onGo = () => {
       const done = doneItems();
       if (done.length) close({ action: "play", item: done[0] });
+      else if (have) close({ action: "play", item: items[0] });
       else picker.runChosen();
     };
     const answer = d.openDialog({
-      title: t("patch.pick.title", { count: items.length }),
-      body: [t(d.textKey, { rom: romName, parent: parentName }), d.hintKey ? t(d.hintKey) : null, picker.node, againBox((on) => (again = on))].filter(Boolean),
+      title: t(have ? "patch.pick.titleHave" : "patch.pick.title", { count: items.length }),
+      body: [t(have ? "patch.pick.textHave" : d.textKey, { rom: romName, parent: parentName }), d.hintKey ? t(d.hintKey) : null, picker.node, againBox((on) => (again = on))].filter(Boolean),
       kind: "pick",
       actions: [
         { label: d.labels.skip, id: "patch-skip", run: onLeft },

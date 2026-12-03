@@ -340,6 +340,8 @@
   "cfg.patchSkip.clear": "패치 안내 안 하는 롬 전체 삭제",
   "patch.pick.title": "적용할 수 있는 패치 {count}개",
   "patch.pick.text": "{rom}({parent})로 만들 수 있는 게임입니다. 선택한 패치를 받아 새 게임 파일(.wgba)을 생성합니다. 원본 롬은 변경하지 않습니다.",
+  "patch.pick.titleHave": "이 롬으로 만든 게임 {count}개",
+  "patch.pick.textHave": "{rom}({parent})로 만든 게임이 이미 있습니다. 실행할 게임을 고르세요. 원본 롬은 변경하지 않습니다.",
   "patch.pick.hint": "SKIP = 원본 롬 그대로 실행",
   "patch.pick.again": "이 롬은 다시 묻지 않기",
   "patch.pick.listLabel": "설치할 패치",

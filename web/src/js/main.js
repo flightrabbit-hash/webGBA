@@ -3107,10 +3107,6 @@ async function offerPatches(name, bytes) {
     if (same) offer.exists = { version: same.version, meta: same };
   }
   const line = offers.map((offer) => `${offer.id} ${offer.version}${offer.exists ? `(있음 ${offer.exists.version})` : ""}`).join(", ");
-  if (offers.every((offer) => offer.exists)) {
-    logLine("INFO", `패치 안내 안 함(모두 있음) ${name} → ${line}`);
-    return null;
-  }
   if (state.dialogDone) {
     logLine("INFO", `패치 안내 건너뜀(다른 창) ${name}`);
     return null;

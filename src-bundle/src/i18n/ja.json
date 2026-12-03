@@ -340,6 +340,8 @@
   "cfg.patchSkip.clear": "パッチを案内しないROMをすべて消去",
   "patch.pick.title": "適用できるパッチ {count}件",
   "patch.pick.text": "{rom}({parent})から作れるゲームです。選んだパッチをダウンロードして新しいゲームファイル(.wgba)を作成します。元のROMは変更しません。",
+  "patch.pick.titleHave": "このROMから作ったゲーム {count}件",
+  "patch.pick.textHave": "{rom}({parent})から作ったゲームはインストール済みです。プレイするゲームを選んでください。元のROMは変更しません。",
   "patch.pick.hint": "SKIP = 元のROMをそのまま実行",
   "patch.pick.again": "このROMは今後確認しない",
   "patch.pick.listLabel": "インストールするパッチ",
