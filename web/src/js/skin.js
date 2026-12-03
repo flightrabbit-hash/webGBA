@@ -249,7 +249,8 @@ export class Skin {
     this.art = 4;
     this.icon = 2;
     this.mode = "stick";
-    this.phone = 0;
+    this.keyFit = null;
+    this.softText = null;
     this.down = new Set();
     this.stickState = { x: 0, y: 0, active: false, dirs: [] };
     this.tools = new Map();
@@ -409,16 +410,30 @@ export class Skin {
     const host = this.pad.querySelector(`[data-key="${name}"]`);
     if (!host) return;
     const state = this.down.has(name) ? "pressed" : "normal";
-    const phone = this.phone > 0 && Boolean(PHONE_PARTS[name] || KEY_PARTS[name] === "num");
-    const part = phone ? PHONE_PARTS[name] ?? "num" : KEY_PARTS[name];
+    const fit = this.fitOf(name);
+    const part = fit?.part ?? KEY_PARTS[name];
     const scale = this.effScale(name, this.art);
     const st = this.stretch[name];
-    const wide = phone ? this.phone / PX.SIZES.num.w : st?.x > 1 ? st.x : 1;
-    const tall = phone ? 1 : st?.y > 1 ? st.y : 1;
+    const wide = fit ? fit.wide : st?.x > 1 ? st.x : 1;
+    const tall = fit ? fit.tall : st?.y > 1 ? st.y : 1;
     // 둥근 사각형 부품은 칸 수를 늘려 그리고(픽셀 그대로), 둥근 A·B·C·D 는 그림을 가운데 두고 상자만 넓힌다.
     const round = part === "a" || part === "b" || part === "c" || part === "d";
-    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? "", state, scale, palette: this.paletteFor(part, name), ...(round ? {} : { wide, tall }) });
+    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? this.softText?.[name] ?? "", state, scale, palette: this.paletteFor(part, name), ...(round ? {} : { wide, tall }) });
     this.paint(host, render, round ? { minW: Math.round(render.width * wide), minH: Math.round(render.height * tall) } : {});
+  }
+
+  fitOf(name) {
+    const fit = this.keyFit;
+    if (!fit || !(PHONE_PARTS[name] || KEY_PARTS[name] === "num")) return null;
+    return { part: PHONE_PARTS[name] ?? "num", wide: fit.w / PX.SIZES.num.w, tall: fit.h / PX.SIZES.num.h };
+  }
+
+  setSoftText(map) {
+    const next = map ? { SOFT1: map.SOFT1 ?? "", SOFT2: map.SOFT2 ?? "" } : null;
+    if (JSON.stringify(next) === JSON.stringify(this.softText)) return;
+    this.softText = next;
+    this.drawKey("SOFT1");
+    this.drawKey("SOFT2");
   }
 
   drawDir() {

@@ -1084,6 +1084,13 @@ function applyDirInput() {
   if (document.documentElement.dataset.ready) layout();
 }
 
+const SOFT_KEY_TEXT = "dash";
+
+function applySoftText() {
+  const named = (state.prefs.softKeyText ?? SOFT_KEY_TEXT) === "name";
+  skin.setSoftText(named ? { SOFT1: t("web.pad.softL"), SOFT2: t("web.pad.softR") } : null);
+}
+
 function applyPlayerPrefs() {
   const p = state.prefs;
   player.setDpadMode(dpadFor(state.input, p));
@@ -1193,7 +1200,10 @@ const FACE = { portrait: { w: 23 * 2, h: 27 * 1.6 }, landscape: { w: 23 * 2.05, 
 // 원으로 약 7.3칸이지만 픽셀 계단 때문에 실제 약 6.4칸이라, 그보다 넓지 않은 가장 큰 정수 줄 수(시험 web-ui C·D 가 잼).
 const FACE_UP_LANDSCAPE = 25 + 6;
 const BUTTON_DROP = 4;
-const PHONE_ART_H = 7 * (PX_SIZES.num.h + BUTTON_DROP) + 8 * KEYPAD_GAP;
+const KEYPAD_EDGE = 6;
+const KEYPAD_SPACE = 2;
+const keyGapCells = (k, dpr) => Math.max(1, Math.ceil((KEYPAD_SPACE * dpr) / k - 1e-6));
+const phoneRows = (keyH, gap) => 7 * (keyH + BUTTON_DROP) + 6 * gap + KEYPAD_GAP;
 const keypadArt = () => {
   const { num, action } = PX_SIZES;
   return { w: Math.max(num.w * 3 + KEYPAD_GAP * 2, action.w), h: (num.h + BUTTON_DROP) * 4 + action.h + BUTTON_DROP + KEYPAD_GAP * 5 };
@@ -1244,6 +1254,20 @@ function toolPlan(side, dpr) {
 }
 
 const toolSideMin = () => TOOL_MIN * 2 + TOOL_GAP + TOOL_PAD * 2;
+
+const PHONE_TOOLS = "menu";
+const PHONE_COL_MIN = 280;
+
+function phoneTools(width, dpr) {
+  const rightIds = TOOL_RIGHT_ORDER.filter((id) => !$(id).hidden);
+  const files = [el.btnOpen, el.btnLibrary, el.btnSaves, el.btnQuit].filter((node) => !node.hidden).length;
+  const quick = el.btnQuick.hidden ? 0 : 1;
+  const count = (inline) => rightIds.length + quick + (inline ? files : 1);
+  const fit = (n) => Math.min(skin.px(2), Math.floor(((width - TOOL_PAD * 2 - (n - 1) * TOOL_GAP) / (TOOL_ART.w * n)) * dpr)) / dpr;
+  const inline = (state.prefs.phoneTools ?? PHONE_TOOLS) === "right" && TOOL_ART.w * fit(count(true)) >= TOOL_MIN;
+  const size = fit(count(inline));
+  return { slots: inline ? 0 : rightIds.length, size, h: TOOL_TOP + TOOL_ART.h * size };
+}
 
 // 화면 필터 패널(설계 38절): 우측 Dock 폭 = 화면 폭 40%(20px 단위, 320~400px), 하단 Dock 최소 높이 = 화면 높이 45%
 const FP_GAP = 8;
@@ -1387,8 +1411,8 @@ function layout() {
   const face = landscape ? FACE.landscape : FACE.portrait;
   const mobile = Boolean(state.mobile);
   if (padEditor.editing) state.phoneOff = false;
-  const phone = padOn && !landscape && mobile && padEditor.placement() === "default" && !padEditor.editing && !state.phoneOff;
-  let phoneKey = 0;
+  const phone = padOn && !overlay && mobile && !(landscape && (boardOpen || fpDock)) && padEditor.placement() === "default" && !padEditor.editing && !state.phoneOff;
+  let fitKeys = null;
   if (body.hasAttribute("data-phonepad") !== phone) body.toggleAttribute("data-phonepad", phone);
   state.phonePad = phone;
   const keypad = keypadArt();
@@ -1461,34 +1485,67 @@ function layout() {
     sh = fpDock === "bottom" ? innerH - filterPanelMin(innerH) : innerH;
     placeTools("all");
     root.setProperty("--side", "0px");
-  } else if (phone) {
-    drop = Math.round(innerH * mobileDrop());
-    const total = innerH - el.bar.offsetHeight - edge * 2 - drop;
-    const fullW = innerW - MOBILE_SIDE * 2;
-    const fullH = Math.floor((fullW * ah) / aw);
-    const space = PAD_SPACE.portrait.nice;
-    const across = Math.floor(innerW * dpr);
-    const room = across - Math.round(PAD_SIDE.nice * dpr) * 2;
+  } else if (phone && landscape) {
+    const minCol = Math.min(PHONE_COL_MIN, innerW / 2);
+    sw = Math.floor(Math.max(120, Math.min(innerW - sideEdge - minCol, ((innerH - edge * 2) * aw) / ah)));
+    sh = Math.floor((sw * ah) / aw);
+    const colW = innerW - sw - sideEdge;
+    const tools = phoneTools(colW, dpr);
+    placeTools(tools.slots);
+    toolSize = tools.size;
+    const across = Math.floor(colW * dpr);
+    const room = across - Math.round(KEYPAD_EDGE * dpr) * 2;
+    const high = innerH - tools.h - KEYPAD_EDGE * 2;
     const plan = (u) => {
       const k = Math.round(u * dpr);
-      const keyW = Math.floor((room - KEYPAD_GAP * 2 * k) / (3 * k));
-      const screenH = Math.min(fullH, total - (space.top + PHONE_ART_H * u + space.bottom));
-      return { k, keyW, screenH, fits: keyW >= PX_SIZES.num.w && screenH >= Math.min(fullH, total * MOBILE_SCREEN_MIN) };
+      const g = keyGapCells(k, dpr);
+      const keyW = Math.floor((room - g * 2 * k) / (3 * k));
+      return { k, g, keyW, fits: keyW >= PX_SIZES.num.w && (phoneRows(PX_SIZES.num.h, g) * k) / dpr <= high };
+    };
+    let p;
+    [art, p] = pickScale(ART_REF, plan, (q) => q.fits);
+    const rows = Math.floor((high * dpr) / p.k);
+    const keyW = Math.max(PX_SIZES.num.w, p.keyW);
+    const keyH = clamp(Math.floor((rows - phoneRows(0, p.g)) / 7), PX_SIZES.num.h, PX_SIZES.num.h * 2);
+    fitKeys = { mode: "phone", w: keyW, h: keyH, g: p.g };
+    const left = Math.max(0, Math.floor((across - (3 * keyW + 2 * p.g) * p.k) / 2));
+    root.setProperty("--phone-stage-w", `${sw + sideEdge}px`);
+    root.setProperty("--phone-key-w", `${(keyW * p.k) / dpr}px`);
+    root.setProperty("--phone-gap", `${(p.g * p.k) / dpr}px`);
+    root.setProperty("--phone-split", `${(KEYPAD_GAP * p.k) / dpr}px`);
+    root.setProperty("--pad-top", `${KEYPAD_EDGE}px`);
+    root.setProperty("--pad-bottom", `${KEYPAD_EDGE}px`);
+    root.setProperty("--pad-side", `${left / dpr}px`);
+    root.setProperty("--side", "0px");
+  } else if (phone) {
+    const total = innerH - el.bar.offsetHeight - edge * 2;
+    const fullW = innerW - MOBILE_SIDE * 2;
+    const fullH = Math.floor((fullW * ah) / aw);
+    const across = Math.floor(innerW * dpr);
+    const room = across - Math.round(KEYPAD_EDGE * dpr) * 2;
+    const plan = (u) => {
+      const k = Math.round(u * dpr);
+      const g = keyGapCells(k, dpr);
+      const keyW = Math.floor((room - g * 2 * k) / (3 * k));
+      const screenH = Math.min(fullH, total - KEYPAD_EDGE * 2 - (phoneRows(PX_SIZES.num.h, g) * k) / dpr);
+      return { k, g, keyW, screenH, fits: keyW >= PX_SIZES.num.w && screenH >= Math.min(fullH, total * MOBILE_SCREEN_MIN) };
     };
     const cap = Math.min(innerW, innerH) >= TABLET_SIDE ? Math.floor(FACE_CAP_PORTRAIT * TABLET_CAP * dpr) / dpr : FACE_CAP_PORTRAIT;
     let p;
     [art, p] = pickScale(cap, plan, (q) => q.fits);
     sw = Math.floor((Math.max(120, p.screenH) * aw) / ah);
     sh = Math.floor((sw * ah) / aw);
-    phoneKey = Math.max(PX_SIZES.num.w, p.keyW);
-    const gap = Math.max(0, Math.floor((room - 3 * phoneKey * p.k) / 2));
-    const left = Math.max(0, Math.floor((across - 3 * phoneKey * p.k - 2 * gap) / 2));
+    const rows = Math.floor(((total - sh - KEYPAD_EDGE * 2) * dpr) / p.k);
+    const keyW = Math.max(PX_SIZES.num.w, p.keyW);
+    const keyH = clamp(Math.floor((rows - phoneRows(0, p.g)) / 7), PX_SIZES.num.h, PX_SIZES.num.h * 2);
+    fitKeys = { mode: "phone", w: keyW, h: keyH, g: p.g };
+    const left = Math.max(0, Math.floor((across - (3 * keyW + 2 * p.g) * p.k) / 2));
     placePortraitTools();
-    root.setProperty("--phone-key-w", `${(phoneKey * p.k) / dpr}px`);
-    root.setProperty("--phone-gap", `${gap / dpr}px`);
-    root.setProperty("--pad-top", `${space.top}px`);
-    root.setProperty("--pad-bottom", `${space.bottom}px`);
-    root.setProperty("--pad-gap", `${space.gap}px`);
+    root.setProperty("--phone-key-w", `${(keyW * p.k) / dpr}px`);
+    root.setProperty("--phone-gap", `${(p.g * p.k) / dpr}px`);
+    root.setProperty("--phone-split", `${(KEYPAD_GAP * p.k) / dpr}px`);
+    root.setProperty("--pad-top", `${KEYPAD_EDGE}px`);
+    root.setProperty("--pad-bottom", `${KEYPAD_EDGE}px`);
     root.setProperty("--pad-side", `${left / dpr}px`);
     root.setProperty("--side", "0px");
   } else if (padOn && !landscape) {
@@ -1606,7 +1663,7 @@ function layout() {
     state.toolSize = toolSize;
     syncTools();
   }
-  skin.phone = phoneKey;
+  skin.keyFit = fitKeys;
   skin.resize({ art, icon, dpr, dirArt: state.dirArt });
   const unit = skin.px(art) / dpr;
   root.setProperty("--px", `${skin.px(2) / dpr}px`);
@@ -5180,6 +5237,7 @@ async function setLang(id) {
   savePrefs({ lang: id });
   await i18n.use(id);
   skin.setLabels(slotTexts(state.input));
+  applySoftText();
   context.quotaText = t("web.quota");
   state.boardFont = null;
   queueBoard();
@@ -6388,6 +6446,7 @@ async function boot() {
   player.setKeys(keyTable());
   applyPlayerPrefs();
   applyDirInput();
+  applySoftText();
   initPadEditor();
   wire();
   layout();

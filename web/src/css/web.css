@@ -4954,6 +4954,7 @@ body[data-layout="landscape"] .mpb__panel {
 
 :root {
   --mobile-drop: 0.05;
+  --key-off-opacity: 0.3;
   --mobile-keypad-drop-landscape: 0.06;
 }
 
@@ -5048,14 +5049,29 @@ body[data-pad="overlay"][data-mobile] .keypad {
 
 body[data-mobile] .keypad .key[data-off]:not(.key--dir) {
   display: flex;
-  visibility: hidden;
+  opacity: var(--key-off-opacity);
+}
+
+body[data-mobile][data-phonepad] .key--soft1[data-off],
+body[data-mobile][data-phonepad] .key--soft2[data-off] {
+  display: flex;
+  opacity: var(--key-off-opacity);
+}
+
+body[data-layout="landscape"][data-mobile][data-phonepad][data-pad] .app {
+  grid-template-columns: var(--phone-stage-w) auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-areas: "stage tl tr" "stage pad pad";
 }
 
 .keypad .key--dir {
   display: none;
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .pad {
+body[data-mobile][data-phonepad][data-pad] .pad {
+  grid-area: pad;
+  display: grid;
+  padding: var(--pad-top) var(--pad-side) var(--pad-bottom);
   grid-template-columns: repeat(3, var(--phone-key-w));
   grid-template-rows: auto;
   grid-template-areas: none;
@@ -5065,71 +5081,75 @@ body[data-layout="portrait"][data-mobile][data-phonepad] .pad {
   row-gap: 0;
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .dpad {
+body[data-mobile][data-phonepad][data-pad] .dpad,
+body[data-mobile][data-phonepad][data-pad] .zone,
+body[data-mobile][data-phonepad][data-pad][data-fp="pad"] .pad {
   display: none;
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .key--soft1 {
+body[data-mobile][data-phonepad][data-pad] .key--soft1 {
   grid-area: 1 / 1;
   justify-self: start;
   align-self: start;
+  margin: 0;
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .key--soft2 {
+body[data-mobile][data-phonepad][data-pad] .key--soft2 {
   grid-area: 1 / 3;
   justify-self: start;
   align-self: start;
+  margin: 0;
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad {
+body[data-mobile][data-phonepad][data-pad] .keypad {
   grid-area: 1 / 1 / 2 / 4;
   grid-template-columns: repeat(3, var(--phone-key-w));
   grid-template-areas: ". up ." "left ok right" ". down clr" "n1 n2 n3" "n4 n5 n6" "n7 n8 n9" "star n0 hash";
   column-gap: var(--phone-gap);
-  row-gap: var(--keypad-gap, 4px);
+  row-gap: var(--phone-gap);
   justify-self: stretch;
   align-self: start;
   top: 0;
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad .key {
+body[data-mobile][data-phonepad][data-pad] .keypad .key {
   justify-self: start;
   align-self: start;
   margin-top: 0;
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad .key--dir {
+body[data-mobile][data-phonepad][data-pad] .keypad .key--dir {
   display: flex;
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad .key[data-off] {
+body[data-mobile][data-phonepad][data-pad] .keypad .key[data-off] {
   display: flex;
-  visibility: hidden;
+  opacity: var(--key-off-opacity);
 }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="UP"] { grid-area: up; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="LEFT"] { grid-area: left; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="OK"] { grid-area: ok; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="RIGHT"] { grid-area: right; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="DOWN"] { grid-area: down; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="CLEAR"] { grid-area: clr; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N1"] { grid-area: n1; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N2"] { grid-area: n2; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N3"] { grid-area: n3; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N4"] { grid-area: n4; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N5"] { grid-area: n5; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N6"] { grid-area: n6; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N7"] { grid-area: n7; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N8"] { grid-area: n8; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N9"] { grid-area: n9; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="STAR"] { grid-area: star; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N0"] { grid-area: n0; }
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="HASH"] { grid-area: hash; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="UP"] { grid-area: up; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="LEFT"] { grid-area: left; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="OK"] { grid-area: ok; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="RIGHT"] { grid-area: right; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="DOWN"] { grid-area: down; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="CLEAR"] { grid-area: clr; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N1"] { grid-area: n1; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N2"] { grid-area: n2; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N3"] { grid-area: n3; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N4"] { grid-area: n4; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N5"] { grid-area: n5; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N6"] { grid-area: n6; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N7"] { grid-area: n7; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N8"] { grid-area: n8; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N9"] { grid-area: n9; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="STAR"] { grid-area: star; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N0"] { grid-area: n0; }
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="HASH"] { grid-area: hash; }
 
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N1"],
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N2"],
-body[data-layout="portrait"][data-mobile][data-phonepad] .keypad [data-key="N3"] {
-  margin-top: calc(var(--keypad-gap, 4px) * 2);
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N1"],
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N2"],
+body[data-mobile][data-phonepad][data-pad] .keypad [data-key="N3"] {
+  margin-top: var(--phone-split);
 }
 
 :root {

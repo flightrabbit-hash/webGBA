@@ -406,6 +406,16 @@ const SMALL = { // 높이 5, 폭은 글자마다
   '→': ['.....', '...#.', '#####', '...#.', '.....'],
 };
 
+const KEY_TEXT = {
+  ...BIG,
+  '소': ['...#...', '..#.#..', '.#...#.', '#.....#', '...#...', '...#...', '#######'],
+  '프': ['#######', '.#...#.', '.#...#.', '.#...#.', '#######', '.......', '#######'],
+  '트': ['#######', '#......', '#######', '#......', '#######', '.......', '#######'],
+  'ソ': ['#.....#', '.#....#', '.#...#.', '.....#.', '....#..', '...#...', '.##....'],
+  'フ': ['#######', '......#', '......#', '.....#.', '....#..', '..##...', '##.....'],
+  'ト': ['..#....', '..#....', '..##...', '..#.##.', '..#....', '..#....', '..#....'],
+};
+
 const GLYPH_ALIAS = { '◯': '○', '✕': '×', '✖': '×', '╳': '×', '◁': '◀', '▷': '▶', '▽': '▼', '・': '·', '－': '-', '＋': '+', '／': '/' };
 const normLabel = (text) => [...String(text)].map((ch) => GLYPH_ALIAS[ch] ?? (ch >= 'a' && ch <= 'z' ? ch.toUpperCase() : ch)).join('');
 function trimGlyph(rows) {
@@ -509,7 +519,7 @@ function placeFine(art, faceBox, rows, roles, scale) {
   return null;
 }
 
-function stampLabel(art, faceBox, text, slot, roles, fonts, scale) {
+function stampLabel(art, faceBox, text, slot, roles, fonts, scale, fineFonts = [SMALL]) {
   if (text) {
     const t = normLabel(text);
     for (const font of fonts) {
@@ -520,7 +530,7 @@ function stampLabel(art, faceBox, text, slot, roles, fonts, scale) {
     const raster = rasterText ? rasterText(String(text)) : null;
     const rasterInk = raster && placeLabel(art, faceBox, raster, roles);
     if (rasterInk) return { ink: rasterInk, fine: null };
-    const fine = placeFine(art, faceBox, fontRows(t, SMALL) ?? raster ?? [], roles, scale);
+    const fine = placeFine(art, faceBox, fineFonts.map((font) => fontRows(t, font)).find(Boolean) ?? raster ?? [], roles, scale);
     if (fine) return { ink: null, fine };
   }
   return { ink: stampCentered(art, faceBox, slot, roles.ink), fine: null };
@@ -773,7 +783,7 @@ export function renderShoulder({ side = 'L', text = '', state = 'normal', scale 
 }
 
 /** START·SELECT 알약 버튼. tone 'rs' = RS 버튼(같은 모양, 색만 rs 계열). */
-export function renderPill({ label = 'START', text = '', state = 'normal', scale = 1, palette, tone = 'pill', wide = 1, tall = 1 } = {}) {
+export function renderPill({ label = 'START', text = '', state = 'normal', scale = 1, palette, tone = 'pill', wide = 1, tall = 1, keyText = false } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
@@ -786,7 +796,8 @@ export function renderPill({ label = 'START', text = '', state = 'normal', scale
     const { art, faceBox } = extrude({
       W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
     });
-    const { ink, fine } = stampLabel(art, faceBox, shown, textBitmap(label, SMALL), roles, [SMALL], s);
+    const fonts = keyText ? [SMALL, KEY_TEXT] : [SMALL];
+    const { ink, fine } = stampLabel(art, faceBox, shown, textBitmap(label, SMALL), roles, fonts, s, fonts);
     const out = finish('pill', art, s, palette, {
       label, text: shown, state: st, faceBox, inkBox: ink, fineInk: fine?.box ?? null,
       hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
@@ -796,22 +807,27 @@ export function renderPill({ label = 'START', text = '', state = 'normal', scale
   });
 }
 
-export function renderKeypadKey({ label = '1', state = 'normal', scale = 1, palette, wide = 1, tall = 1 } = {}) {
+export function renderKeypadKey({ label = '1', text = '', state = 'normal', scale = 1, palette, wide = 1, tall = 1 } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const W = stretchLen(SIZES.num.w, wide), H = stretchLen(SIZES.num.h, tall);
-  return cached(palette, `num|${label}|${st}|${s}|${W}x${H}`, () => {
+  const shown = text && text !== label ? String(text) : '';
+  return cached(palette, `num|${label}|${shown ? `${shown}|${rasterGen}|` : ''}${st}|${s}|${W}x${H}`, () => {
     const inside = roundRectInside(W, H, 4, 4, 4, 4);
     const roles = buttonRoles('sh', st);
     const { art, faceBox } = extrude({
       W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
     });
-    const ink = stampCentered(art, faceBox, BIG[label], roles.ink);
-    return finish('num', art, s, palette, {
-      label, state: st, faceBox, inkBox: ink,
+    const { ink, fine } = shown
+      ? stampLabel(art, faceBox, shown, BIG[label], roles, [KEY_TEXT, SMALL], s, [SMALL, KEY_TEXT])
+      : { ink: stampCentered(art, faceBox, BIG[label], roles.ink), fine: null };
+    const out = finish('num', art, s, palette, {
+      label, text: shown, state: st, faceBox, inkBox: ink, fineInk: fine?.box ?? null,
       hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
     });
+    paintFine(out.canvas, fine, palette);
+    return out;
   });
 }
 
@@ -891,7 +907,7 @@ export function renderGameButton(name, opts = {}) {
     case 'rs': return renderPill({ ...opts, text: '', label: 'RS', tone: 'rs' });
     case 'num': return renderKeypadKey(opts);
     case 'action': return renderActionKey(opts);
-    case 'soft': return renderPill({ ...opts, label: '-' });
+    case 'soft': return renderPill({ ...opts, label: '-', keyText: true });
     case 'clear': return renderPill({ ...opts, label: 'CLR' });
     case 'clearKey': return renderClearKey(opts);
     case 'phoneOk': return renderPhoneKey({ ...opts, kind: 'ok' });
