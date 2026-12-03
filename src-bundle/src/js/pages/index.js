@@ -14,7 +14,7 @@ import { indexMemory, UpdateError } from "../core/wgba-update.js";
 import { createAppUpdater } from "../app/update-app.js";
 import { ADMIN_APP_API, adminClient, readRecord } from "../core/admin.js";
 import { createAdminFlow } from "../app/admin-ui.js";
-import { AUTO_FIRE_LEVEL, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_DEFAULT, DPAD_MODES, dpadFor, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, layoutKeys, macroBook, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts } from "../app/player.js";
+import { AUTO_FIRE_LEVEL, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_DEFAULT, DPAD_MODES, dpadFor, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, layoutKeys, macroBook, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts } from "../app/player.js";
 import { GB_SCREEN, kindKey, romType, systemKind } from "../core/rom-kind.js";
 import { androidOf, resolveInput, sha256Hex } from "../core/wgba-format.js";
 import { defaultNick, NetWindow, noticeLevel, noticeText, purposeName } from "../app/net-window.js";
@@ -2418,6 +2418,13 @@ window.addEventListener("pagehide", () => {
 
 window.addEventListener("error", (event) => journal.fault("예외", event.error ?? event.message, event.filename ? `${event.filename}:${event.lineno}:${event.colno}` : ""));
 window.addEventListener("unhandledrejection", (event) => journal.fault("처리되지 않은 Promise 오류", event.reason));
+
+for (const [type, connected] of [["gamepadconnected", true], ["gamepaddisconnected", false]]) {
+  window.addEventListener(type, (event) => {
+    journal.info("입력", gamepadLog(event.gamepad, connected));
+    status(gamepadNote(event.gamepad, connected, t), connected && event.gamepad.mapping === "standard" ? "info" : "warn");
+  });
+}
 
 // ② 게임 틀을 눌러 초점이 틀로 가도 본 창 blur 가 온다 — 그때는 키를 놓거나 멈추지 않는다(틀이 키를 넘겨줌)
 const focusInScript = () => Boolean(state.scriptFrame) && document.activeElement === state.scriptFrame;

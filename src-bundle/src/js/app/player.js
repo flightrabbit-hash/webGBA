@@ -56,6 +56,16 @@ export { DPAD_MODES, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_
 
 export const PAD_CODE_RE = /^Gamepad:(\d{1,2})$/;
 
+export const gamepadName = (gp) => String(gp?.id ?? "").replace(/\s*\(.*$/, "").trim().slice(0, 40) || `#${(gp?.index ?? 0) + 1}`;
+
+export function gamepadNote(gp, connected, t) {
+  const name = gamepadName(gp);
+  if (!connected) return t("pad.disconnected", { name });
+  return t(gp.mapping === "standard" ? "pad.connected" : "pad.nonstandard", { name });
+}
+
+export const gamepadLog = (gp, connected) => `게임패드 ${connected ? "연결" : "끊김"} #${gp.index} ${gp.id} · mapping ${gp.mapping || "없음"} · 버튼 ${gp.buttons.length} · 축 ${gp.axes.length}`;
+
 export const MACRO_PRESETS = 5;
 export const MACRO_NAME_MAX = 12;
 

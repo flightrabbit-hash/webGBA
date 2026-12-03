@@ -9,7 +9,7 @@ import { BOARD_TEXTS, BoardPanel } from "./app/board-panel.js";
 import { API_PATH, Signal } from "./core/net/signal.js";
 import { readPatch, sha1Hex, WgbpError } from "./core/wgbp.js";
 import { openLoader, runPatchJob } from "./app/patch-loader.js";
-import { audioSessionType, AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_MODES, dpadFor, FRAME_MS, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, layoutKeys, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroBook, macroFrameCount, macroOf, normalizeMacro, Player, slotNames, slotTexts } from "./app/player.js";
+import { audioSessionType, AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_MODES, dpadFor, FRAME_MS, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, layoutKeys, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroBook, macroFrameCount, macroOf, normalizeMacro, Player, slotNames, slotTexts } from "./app/player.js";
 import { GB_SCREEN, kindKey, romKind, romType, systemKind } from "./core/rom-kind.js";
 import * as i18n from "./shell/i18n.js";
 import * as theme from "./shell/theme.js";
@@ -3621,6 +3621,15 @@ function toggleRecent() {
   refreshStart();
 }
 
+function watchPadLink() {
+  for (const [type, connected] of [["gamepadconnected", true], ["gamepaddisconnected", false]]) {
+    window.addEventListener(type, (event) => {
+      logLine("INFO", gamepadLog(event.gamepad, connected));
+      toast(gamepadNote(event.gamepad, connected, t));
+    });
+  }
+}
+
 function watchStartPad() {
   if (!navigator.getGamepads) return;
   let raf = 0;
@@ -5837,6 +5846,7 @@ function wire() {
   el.startAll.addEventListener("click", () => openSheet("library"));
   el.startToggle.addEventListener("click", toggleRecent);
   watchStartPad();
+  watchPadLink();
   el.btnQuick.addEventListener("click", openQuick);
   el.btnNet.addEventListener("click", onNetButton);
   el.btnSettings.addEventListener("click", () => openSheet("settings"));
