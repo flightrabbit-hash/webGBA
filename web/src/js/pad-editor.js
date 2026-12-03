@@ -748,6 +748,7 @@ export class PadEditor {
 
   startEdit(landscape) {
     if (this.editing || !this.canEdit(landscape)) return;
+    this.deps.beforeEdit?.();
     this.orient = orientationKey(landscape);
     this.setKind = "game";
     this.sig = this.currentSig();

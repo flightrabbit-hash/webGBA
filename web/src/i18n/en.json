@@ -109,6 +109,8 @@
   "web.pad.ctl.keypad": "Keypad",
   "web.pad.ctl.soft1": "Soft L",
   "web.pad.ctl.soft2": "Soft R",
+  "web.pad.softL": "◀ SOFT",
+  "web.pad.softR": "SOFT ▶",
   "web.pad.ctl.screen": "Game screen",
   "web.pad.ctl.named": "{name} ({label})",
   "web.padCombo": "Press A and B together",

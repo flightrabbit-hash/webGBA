@@ -135,7 +135,8 @@ const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `
 
 async function softChecks(view) {
   const key = `${ENGINE} ${view.label}`;
-  const { context, page } = await newPage(view);
+  // 세로 .wmba 의 기본 배치는 피처폰 한 묶음(조이스틱 없음) — 직접 배치는 지금 배치(조이스틱 + 키패드) 기준이라 직접 배치에서 시작.
+  const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom" } });
   try {
     await openGame(page);
     const plain = await boxes(page);
@@ -178,7 +179,7 @@ async function legacyChecks(view) {
   const landscape = view.width > view.height;
   const orient = landscape ? "landscape" : "portrait";
   const base = await (async () => {
-    const { context, page } = await newPage(view);
+    const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom" } });
     try {
       await openGame(page);
       return await boxes(page);

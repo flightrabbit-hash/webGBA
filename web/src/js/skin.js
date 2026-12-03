@@ -19,8 +19,9 @@ const TOOL_ICONS = {
 
 const TOOL_DANGER = new Set(["btnQuit"]);
 
-const KEY_PARTS = { A: "a", B: "b", C: "c", D: "d", L: "l", R: "r", L3: "l3", START: "start", SELECT: "select", RS: "rs", OK: "action", SOFT1: "soft", SOFT2: "soft", CLEAR: "clearKey", N1: "num", N2: "num", N3: "num", N4: "num", N5: "num", N6: "num", N7: "num", N8: "num", N9: "num", STAR: "num", N0: "num", HASH: "num" };
-const KEY_LABELS = { STAR: "*", HASH: "#" };
+const KEY_PARTS = { A: "a", B: "b", C: "c", D: "d", L: "l", R: "r", L3: "l3", START: "start", SELECT: "select", RS: "rs", OK: "action", SOFT1: "soft", SOFT2: "soft", CLEAR: "clearKey", N1: "num", N2: "num", N3: "num", N4: "num", N5: "num", N6: "num", N7: "num", N8: "num", N9: "num", STAR: "num", N0: "num", HASH: "num", UP: "num", DOWN: "num", LEFT: "num", RIGHT: "num" };
+const PHONE_PARTS = { OK: "phoneOk", CLEAR: "phoneClear", SOFT1: "num", SOFT2: "num" };
+const KEY_LABELS = { STAR: "*", HASH: "#", UP: "▲", DOWN: "▼", LEFT: "◀", RIGHT: "▶", SOFT1: "-", SOFT2: "-" };
 const keyLabel = (name) => KEY_LABELS[name] ?? (/^N\d$/.test(name) ? name.slice(1) : name);
 const STICK_NAMES = { RIGHT: "right", LEFT: "left", UP: "up", DOWN: "down" };
 const LABEL_KEYS = new Set(["A", "B", "C", "D", "L", "R", "L3", "START", "SELECT"]);
@@ -248,6 +249,8 @@ export class Skin {
     this.art = 4;
     this.icon = 2;
     this.mode = "stick";
+    this.keyFit = null;
+    this.softText = null;
     this.down = new Set();
     this.stickState = { x: 0, y: 0, active: false, dirs: [] };
     this.tools = new Map();
@@ -285,11 +288,11 @@ export class Skin {
 
   // part(렌더 이름) → recolorRoles 역할. A·B = ab, C·D = cd, L·R·키패드 = sh, START·SELECT·소프트 = pill, RS = rs, 방향 = btn.
   roleOf(part) {
-    if (part === "a" || part === "b" || part === "action") return "ab";
+    if (part === "a" || part === "b" || part === "action" || part === "phoneOk") return "ab";
     if (part === "c" || part === "d") return "cd";
     if (part === "start" || part === "select" || part === "soft") return "pill";
     if (part === "rs") return "rs";
-    if (part === "l" || part === "r" || part === "l3" || part === "num" || part === "clearKey") return "sh";
+    if (part === "l" || part === "r" || part === "l3" || part === "num" || part === "clearKey" || part === "phoneClear") return "sh";
     return "btn";
   }
 
@@ -407,15 +410,30 @@ export class Skin {
     const host = this.pad.querySelector(`[data-key="${name}"]`);
     if (!host) return;
     const state = this.down.has(name) ? "pressed" : "normal";
-    const part = KEY_PARTS[name];
+    const fit = this.fitOf(name);
+    const part = fit?.part ?? KEY_PARTS[name];
     const scale = this.effScale(name, this.art);
     const st = this.stretch[name];
-    const wide = st?.x > 1 ? st.x : 1;
-    const tall = st?.y > 1 ? st.y : 1;
+    const wide = fit ? fit.wide : st?.x > 1 ? st.x : 1;
+    const tall = fit ? fit.tall : st?.y > 1 ? st.y : 1;
     // 둥근 사각형 부품은 칸 수를 늘려 그리고(픽셀 그대로), 둥근 A·B·C·D 는 그림을 가운데 두고 상자만 넓힌다.
     const round = part === "a" || part === "b" || part === "c" || part === "d";
-    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? "", state, scale, palette: this.paletteFor(part, name), ...(round ? {} : { wide, tall }) });
+    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? this.softText?.[name] ?? "", state, scale, palette: this.paletteFor(part, name), ...(round ? {} : { wide, tall }) });
     this.paint(host, render, round ? { minW: Math.round(render.width * wide), minH: Math.round(render.height * tall) } : {});
+  }
+
+  fitOf(name) {
+    const fit = this.keyFit;
+    if (!fit || !(PHONE_PARTS[name] || KEY_PARTS[name] === "num")) return null;
+    return { part: PHONE_PARTS[name] ?? "num", wide: fit.w / PX.SIZES.num.w, tall: fit.h / PX.SIZES.num.h };
+  }
+
+  setSoftText(map) {
+    const next = map ? { SOFT1: map.SOFT1 ?? "", SOFT2: map.SOFT2 ?? "" } : null;
+    if (JSON.stringify(next) === JSON.stringify(this.softText)) return;
+    this.softText = next;
+    this.drawKey("SOFT1");
+    this.drawKey("SOFT2");
   }
 
   drawDir() {
@@ -473,7 +491,8 @@ export class Skin {
     if (down) this.down.add(name);
     else this.down.delete(name);
     if (KEY_PARTS[name]) this.drawKey(name);
-    else if (this.mode === "dpad") this.drawDir();
+    if (!STICK_NAMES[name]) return;
+    if (this.mode === "dpad") this.drawDir();
     else if (this.stickState.active) {
       this.stickState.dirs = [...this.down].filter((n) => STICK_NAMES[n]);
       this.drawDir();
