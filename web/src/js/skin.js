@@ -23,7 +23,7 @@ const KEY_PARTS = { A: "a", B: "b", C: "c", D: "d", L: "l", R: "r", L3: "l3", ST
 const PHONE_PARTS = { OK: "phoneOk", CLEAR: "phoneClear", SOFT1: "num", SOFT2: "num" };
 const KEY_LABELS = { STAR: "*", HASH: "#", UP: "▲", DOWN: "▼", LEFT: "◀", RIGHT: "▶", SOFT1: "L", SOFT2: "R" };
 export const KEY_TONES = [1, 2, 3];
-const KEY_GROUPS = { UP: "kd", DOWN: "kd", LEFT: "kd", RIGHT: "kd", CLEAR: "ko", SOFT1: "ko", SOFT2: "ko", STAR: "kn", HASH: "kn" };
+const KEY_GROUPS = { UP: "kd", DOWN: "kd", LEFT: "kd", RIGHT: "kd", STAR: "kn", HASH: "kn" };
 const keyGroup = (name) => KEY_GROUPS[name] ?? (/^N\d$/.test(name) ? "kn" : null);
 const keyLabel = (name) => KEY_LABELS[name] ?? (/^N\d$/.test(name) ? name.slice(1) : name);
 const STICK_NAMES = { RIGHT: "right", LEFT: "left", UP: "up", DOWN: "down" };
@@ -205,9 +205,9 @@ export function keyTones(palette, scheme) {
   const light = typeof document !== "undefined" && document.documentElement.dataset.tone === "light";
   const [ss, dir] = keyGroupFaces([palette.ab, palette.cd, palette.rs], light);
   const tint = (hue, t) => PX.mixColor(palette.sh, hue, t);
-  if (scheme === 2) return { kd: dir, kn: palette.sh, ko: ss };
-  if (scheme === 3) return { kd: tint(dir, 0.45), kn: tint(palette.ab, 0.28), ko: PX.mixColor(palette.sh, palette.outline, 0.3) };
-  return { kd: tint(dir, 0.45), kn: palette.sh, ko: tint(ss, 0.45) };
+  if (scheme === 2) return { kd: dir, kn: tint(palette.ab, 0.5) };
+  if (scheme === 3) return { kd: tint(dir, 0.45), kn: tint(ss, 0.4) };
+  return { kd: tint(dir, 0.45), kn: tint(palette.ab, 0.28) };
 }
 
 function uiColors(p) {
@@ -439,7 +439,8 @@ export class Skin {
   fitOf(name) {
     const fit = this.keyFit;
     if (!fit || !(PHONE_PARTS[name] || KEY_PARTS[name] === "num")) return null;
-    return { part: PHONE_PARTS[name] ?? "num", wide: fit.w / PX.SIZES.num.w, tall: fit.h / PX.SIZES.num.h };
+    const w = name === "CLEAR" && fit.clrW ? fit.clrW : fit.w;
+    return { part: PHONE_PARTS[name] ?? "num", wide: w / PX.SIZES.num.w, tall: fit.h / PX.SIZES.num.h };
   }
 
   setKeyTone(scheme) {

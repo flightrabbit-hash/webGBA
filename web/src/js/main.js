@@ -1133,7 +1133,7 @@ function applyDirInput() {
   if (document.documentElement.dataset.ready) layout();
 }
 
-const KEY_TONE = 1;
+const KEY_TONE = 3;
 
 function applyKeyTone() {
   skin.setKeyTone(state.prefs.keyTone ?? KEY_TONE);
@@ -1250,10 +1250,10 @@ const FACE = { portrait: { w: 23 * 2, h: 27 * 1.6 }, landscape: { w: 23 * 2.05, 
 const FACE_UP_LANDSCAPE = 25 + 6;
 const BUTTON_DROP = 4;
 const KEYPAD_EDGE = 6;
-const KEYPAD_SPACE = 2;
-const keyGapCells = (k, dpr) => Math.max(1, Math.ceil((KEYPAD_SPACE * dpr) / k - 1e-6));
+const PHONE_KEY_GAP = 0;
+const STICK_REACH = 1.55;
 const phoneRows = (keyH, gap) => 7 * (keyH + BUTTON_DROP) + 6 * gap + KEYPAD_GAP;
-const sideRows = (keyH, gap) => 6 * (keyH + BUTTON_DROP) + 5 * gap + KEYPAD_GAP;
+const sideRows = (keyH, gap) => 5 * (keyH + BUTTON_DROP) + 4 * gap + KEYPAD_GAP;
 const keypadArt = () => {
   const { num, action } = PX_SIZES;
   return { w: Math.max(num.w * 3 + KEYPAD_GAP * 2, action.w), h: (num.h + BUTTON_DROP) * 4 + action.h + BUTTON_DROP + KEYPAD_GAP * 5 };
@@ -1308,6 +1308,8 @@ const toolSideMin = () => TOOL_MIN * 2 + TOOL_GAP + TOOL_PAD * 2;
 const PHONE_COL_MIN = 200;
 const PHONE_STICK_SIDE = 12;
 const PHONE_STICK_SHARE = 0.22;
+const PHONE_CLR_GUESS = 44;
+const PHONE_TOP_EXTRA = 14;
 const toolRowW = (n, size) => TOOL_PAD * 2 + n * TOOL_ART.w * size + (n - 1) * TOOL_GAP;
 
 // 화면 필터 패널(설계 38절): 우측 Dock 폭 = 화면 폭 40%(20px 단위, 320~400px), 하단 Dock 최소 높이 = 화면 높이 45%
@@ -1532,7 +1534,7 @@ function layout() {
     const leftCount = el.btnQuick.hidden ? 1 : 2;
     let size = skin.px(2) / dpr;
     const toolsH = () => TOOL_TOP + TOOL_ART.h * size;
-    const stickMax = Math.min(innerH - toolsH() - KEYPAD_EDGE * 2, innerW * PHONE_STICK_SHARE);
+    const stickMax = Math.min((innerH - toolsH() - KEYPAD_EDGE * 3 - PHONE_CLR_GUESS) / STICK_REACH, innerW * PHONE_STICK_SHARE);
     let stick = 0;
     if (parts.dir) {
       for (let k = skin.px(ART_REF); k >= skin.px(1); k--) {
@@ -1554,7 +1556,7 @@ function layout() {
     const high = innerH - toolsH() - KEYPAD_EDGE * 2;
     const plan = (u) => {
       const k = Math.round(u * dpr);
-      const g = keyGapCells(k, dpr);
+      const g = PHONE_KEY_GAP;
       const keyW = Math.floor((room - g * 2 * k) / (3 * k));
       return { k, g, keyW, fits: keyW >= PX_SIZES.num.w && (sideRows(PX_SIZES.num.h, g) * k) / dpr <= high };
     };
@@ -1562,19 +1564,30 @@ function layout() {
     [art, p] = pickScale(ART_REF, plan, (q) => q.fits);
     const rows = Math.floor((high * dpr) / p.k);
     const keyW = Math.max(PX_SIZES.num.w, p.keyW);
-    const keyH = clamp(Math.floor((rows - sideRows(0, p.g)) / 6), PX_SIZES.num.h, PX_SIZES.num.h * 2);
-    fitKeys = { mode: "phone", w: keyW, h: keyH, g: p.g };
+    const keyH = clamp(Math.floor((rows - sideRows(0, p.g)) / 5), PX_SIZES.num.h, PX_SIZES.num.h * 2);
+    const edgeDev = Math.round(KEYPAD_EDGE * dpr);
+    const leftDev = Math.floor(leftW * dpr);
+    const clrW = Math.max(PX_SIZES.num.w, Math.floor((leftDev - edgeDev * 2) / p.k));
+    fitKeys = { mode: "phone", w: keyW, h: keyH, g: p.g, clrW };
     const left = Math.max(0, Math.floor((across - (3 * keyW + 2 * p.g) * p.k) / 2));
+    const spare = Math.max(0, high - (sideRows(keyH, p.g) * p.k) / dpr);
+    const padTop = KEYPAD_EDGE + Math.floor(Math.max(Math.min(spare, PHONE_TOP_EXTRA), spare / 2) * dpr) / dpr;
+    const clrBottom = toolsH() + padTop + ((keyH + BUTTON_DROP) * p.k) / dpr;
+    const bandTop = clrBottom + KEYPAD_EDGE;
+    const bandH = innerH - bandTop - KEYPAD_EDGE;
+    while (stick > skin.px(1) / dpr && ART.stick * stick * STICK_REACH > bandH) stick = (Math.round(stick * dpr) - 1) / dpr;
     dirArt = stick || art;
     nudge(0, skin.px(art) / dpr, dirArt);
-    root.setProperty("--band-shift", `${toolsH() / 2}px`);
+    root.setProperty("--band-shift", `${bandTop + bandH / 2 - innerH / 2}px`);
+    const clrX = Math.floor((leftW * dpr - clrW * p.k) / 2) / dpr;
+    root.setProperty("--phone-clr-x", `${clrX - (leftW + sw + sideEdge + left / dpr)}px`);
     root.setProperty("--phone-left", `${leftW}px`);
     root.setProperty("--phone-stage-w", `${sw + sideEdge}px`);
     root.setProperty("--phone-key-w", `${(keyW * p.k) / dpr}px`);
     root.setProperty("--phone-gap", `${(p.g * p.k) / dpr}px`);
     root.setProperty("--phone-split", `${(KEYPAD_GAP * p.k) / dpr}px`);
     root.setProperty("--phone-soft2-x", `${(left + 2 * (keyW + p.g) * p.k) / dpr}px`);
-    root.setProperty("--pad-top", `${KEYPAD_EDGE}px`);
+    root.setProperty("--pad-top", `${padTop}px`);
     root.setProperty("--pad-bottom", `${KEYPAD_EDGE}px`);
     root.setProperty("--pad-side", `${left / dpr}px`);
     root.setProperty("--side", "0px");
@@ -1586,7 +1599,7 @@ function layout() {
     const room = across - Math.round(KEYPAD_EDGE * dpr) * 2;
     const plan = (u) => {
       const k = Math.round(u * dpr);
-      const g = keyGapCells(k, dpr);
+      const g = PHONE_KEY_GAP;
       const keyW = Math.floor((room - g * 2 * k) / (3 * k));
       const screenH = Math.min(fullH, total - KEYPAD_EDGE * 2 - (phoneRows(PX_SIZES.num.h, g) * k) / dpr);
       return { k, g, keyW, screenH, fits: keyW >= PX_SIZES.num.w && screenH >= Math.min(fullH, total * MOBILE_SCREEN_MIN) };

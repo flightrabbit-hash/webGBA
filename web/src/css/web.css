@@ -5187,7 +5187,7 @@ body[data-layout="landscape"][data-mobile][data-phonepad][data-pad] .dpad:not([d
 
 body[data-layout="landscape"][data-mobile][data-phonepad][data-pad] .keypad {
   grid-area: pad;
-  grid-template-areas: ". ok ." ". . clr" "n1 n2 n3" "n4 n5 n6" "n7 n8 n9" "star n0 hash";
+  grid-template-areas: ". ok ." "n1 n2 n3" "n4 n5 n6" "n7 n8 n9" "star n0 hash";
   justify-self: start;
   align-self: start;
   margin: var(--pad-top) 0 0 var(--pad-side);
@@ -5195,6 +5195,14 @@ body[data-layout="landscape"][data-mobile][data-phonepad][data-pad] .keypad {
 
 body[data-layout="landscape"][data-mobile][data-phonepad][data-pad] .keypad .key.key--dir {
   display: none;
+}
+
+body[data-layout="landscape"][data-mobile][data-phonepad][data-pad] .keypad [data-key="CLEAR"] {
+  position: absolute;
+  grid-area: auto;
+  left: var(--phone-clr-x);
+  top: 0;
+  margin: 0;
 }
 
 body[data-layout="landscape"][data-mobile][data-phonepad][data-pad] .key--soft1,
