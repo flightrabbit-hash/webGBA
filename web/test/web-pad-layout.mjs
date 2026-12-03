@@ -364,8 +364,9 @@ async function stretchLegacyCheck(view) {
   const landscape = view.width > view.height;
   const orient = landscape ? "landscape" : "portrait";
   const padLayout = { "dir,keypad": { [orient]: { controls: { keypad: { x: 0.7, y: landscape ? 0.6 : 0.8, scale: 1.25 } } } } };
+  const plainLayout = { "dir,keypad": { [orient]: { controls: { keypad: { x: 0.7, y: landscape ? 0.6 : 0.8 } } } } };
   const plain = await (async () => {
-    const { context, page } = await newPage(view);
+    const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout: plainLayout, wmbaKeysVersion: 2 } });
     try {
       await openGame(page);
       return await boxes(page);
@@ -373,7 +374,7 @@ async function stretchLegacyCheck(view) {
       await context.close();
     }
   })();
-  const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout } });
+  const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout, wmbaKeysVersion: 2 } });
   try {
     await openGame(page);
     const got = await boxes(page);
