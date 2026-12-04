@@ -16,6 +16,8 @@ export const SNAP_TOL = 6;
 // 소프트 키)는 숫자 키패드에 딸린 키라 키패드 집합 키("dir,keypad")를 그대로 두고 따로 옮기기·크기·색만 한다.
 // phone: "landscape" = 가로 피처폰 키패드(data-phonepad)에서만 따로인 조작부 — CLR 은 가로에서 스틱 칸 위에 놓여 키패드와 떨어져 있다
 // (세로는 키패드 7줄 안 ". ▼ CLR" 칸이라 키패드에 묶임). 키패드 keys 의 UP·LEFT·RIGHT·DOWN = 세로 피처폰 키패드 안 방향 키.
+// pair = 세로 직접 배치에서 버튼 둘(L·R)을 한 조작부로 묶음(PAIR_ORIENT) — 테두리 하나, 끌면 함께(서로 간격 그대로), 크기·늘림·색은 둘에 같은 값.
+// 가로는 L·R 따로. 레이아웃 키(signature)는 L·R 그대로라 sig: false.
 export const CONTROLS = [
   { id: "dir", sel: "[data-dpad]", keys: ["dir"], colorDefault: "button" },
   { id: "a", sel: ".key--a", keys: ["A"], colorDefault: "accent" },
@@ -25,6 +27,7 @@ export const CONTROLS = [
   { id: "rs", sel: ".key--rs", keys: ["RS"], colorDefault: "rs" },
   { id: "L", sel: ".key--l", keys: ["L"], colorDefault: "button" },
   { id: "R", sel: ".key--r", keys: ["R"], colorDefault: "button" },
+  { id: "lr", pair: ["L", "R"], keys: ["L", "R"], colorDefault: "button", sig: false },
   { id: "L3", sel: ".key--l3", keys: ["L3"], colorDefault: "button" },
   { id: "START", sel: ".key--start", keys: ["START"], colorDefault: "pill" },
   { id: "SELECT", sel: ".key--select", keys: ["SELECT"], colorDefault: "pill" },
@@ -44,6 +47,10 @@ export const PHONE_ROWS = { portrait: 7, landscape: 5 };
 // 0.14.2 에 wmba 직접 배치는 옛 배치(스틱 + 키패드, 레이아웃 키 "dir,keypad")로 저장됐다. 피처폰 키패드 직접 배치는 키에 "phone" 이 붙어
 // 따로 저장된다. "new" = 옛 저장은 지우지 않고 wmba 에 쓰지 않음(피처폰 키패드 기본 배치에서 다시), "keep" = 그 방향에 옛 저장이 있으면 옛 배치 그대로.
 export const PHONE_OLD_LAYOUT = "new";
+// L·R 묶음을 쓰는 방향. 레코드 = { x, y, dx, dy, scale?, sx?, sy?, color? } — x·y = 두 버튼 가운데의 가운데, dx·dy = R 가운데 − L 가운데(화면 비율).
+export const PAIR_ORIENT = "portrait";
+const PAIR_OF = Object.fromEntries(CONTROLS.flatMap((c) => (c.pair ?? []).map((id) => [id, c.id])));
+const clampOff = (v) => Math.min(1, Math.max(-1, v));
 
 export const orientationKey = (landscape) => (landscape ? "landscape" : "portrait");
 
@@ -61,11 +68,14 @@ function normalizeSide(raw) {
     if (!side || typeof side !== "object") continue;
     const controls = {};
     for (const c of CONTROLS) {
+      if (c.pair && orient !== PAIR_ORIENT) continue;
       const rec = side.controls?.[c.id];
       if (!rec || typeof rec !== "object") continue;
       const clean = {};
       if (Number.isFinite(rec.x)) clean.x = Math.min(1, Math.max(0, rec.x));
       if (Number.isFinite(rec.y)) clean.y = Math.min(1, Math.max(0, rec.y));
+      if (c.pair && Number.isFinite(rec.dx)) clean.dx = clampOff(rec.dx);
+      if (c.pair && Number.isFinite(rec.dy)) clean.dy = clampOff(rec.dy);
       if (Number.isFinite(rec.scale)) clean.scale = clampScale(rec.scale);
       if (c.id !== "screen" && Number.isFinite(rec.sx) && Number.isFinite(rec.sy)) setBox(clean, rec.sx, rec.sy);
       if (c.color !== false && typeof rec.color === "string") clean.color = rec.color;
@@ -283,6 +293,58 @@ export function separate(items, fixed, W, H, { rounds = 120, edge = 4, gap = 2 }
   return left;
 }
 
+// 예전 세로 저장(L·R 따로)을 L·R 묶음 레코드로 옮긴다. 두 버튼 가운데는 화면에서 그대로 — 묶음 가운데 = 두 가운데의 가운데,
+// dx·dy = 그 차이. 자리가 없는 쪽은 기본 자리(def = 묶음 기본 { x, y, dx, dy }). 크기(scale·sx·sy) = 상자(가로 × 세로)가 큰 쪽
+// (같으면 L — 키워 둔 버튼이 작아지지 않게), 색 = L 색(없으면 R 색). 둘 다 값이 없으면 기본 묶음 그대로.
+export function pairFromSingles(l, r, def) {
+  // 축마다: 둘 다 값이 없으면 기본 그대로, 아니면 없는 쪽만 기본 자리로 채워 [가운데, 차이].
+  const axis = (k, dk) => {
+    const d = def[dk] ?? 0;
+    if (!Number.isFinite(l?.[k]) && !Number.isFinite(r?.[k])) return [def[k], d];
+    const lo = Number.isFinite(l?.[k]) ? l[k] : def[k] - d / 2;
+    const hi = Number.isFinite(r?.[k]) ? r[k] : def[k] + d / 2;
+    return [(lo + hi) / 2, hi - lo];
+  };
+  const [x, dx] = axis("x", "dx");
+  const [y, dy] = axis("y", "dy");
+  const out = { x, y, dx, dy };
+  const area = (rec) => {
+    const box = boxScale(rec);
+    return box.x * box.y;
+  };
+  const size = area(r) > area(l) + 1e-9 ? r : l;
+  if (Number.isFinite(size?.scale)) out.scale = size.scale;
+  if (Number.isFinite(size?.sx) && Number.isFinite(size?.sy)) {
+    out.sx = size.sx;
+    out.sy = size.sy;
+  }
+  const color = l?.color ?? r?.color;
+  if (typeof color === "string") out.color = color;
+  return out;
+}
+
+// 묶음 두 버튼 가운데(px): L = 가운데 − 간격/2, R = 가운데 + 간격/2(off = dx·dy × 화면 px). 두 버튼이 화면(W × H)에 나란히 다 들어가지
+// 않으면 그 방향 간격만 좁히고(저장 값은 그대로 — 다시 줄이면 원래 간격), 둘레 상자를 화면 안으로 옮긴다(clampCenter 와 같은 규칙).
+// a·b = L·R 상자 크기. 반환 = { l, r, cx, cy } — 두 버튼 가운데와 옮긴 뒤 묶음 가운데.
+export function pairCenters(cx, cy, off, a, b, W, H) {
+  const fit = (d, sa, sb, max) => {
+    const room = Math.max(0, max - (sa + sb) / 2);
+    return Math.abs(d) > room ? Math.sign(d) * room : d;
+  };
+  const ox = fit(off.x, a.w, b.w, W);
+  const oy = fit(off.y, a.h, b.h, H);
+  const l = { cx: cx - ox / 2, cy: cy - oy / 2 };
+  const r = { cx: cx + ox / 2, cy: cy + oy / 2 };
+  const left = Math.min(l.cx - a.w / 2, r.cx - b.w / 2);
+  const right = Math.max(l.cx + a.w / 2, r.cx + b.w / 2);
+  const top = Math.min(l.cy - a.h / 2, r.cy - b.h / 2);
+  const bottom = Math.max(l.cy + a.h / 2, r.cy + b.h / 2);
+  const u = clampCenter((left + right) / 2, (top + bottom) / 2, right - left, bottom - top, W, H);
+  const sx = u.cx - (left + right) / 2;
+  const sy = u.cy - (top + bottom) / 2;
+  return { l: { cx: l.cx + sx, cy: l.cy + sy }, r: { cx: r.cx + sx, cy: r.cy + sy }, cx: cx + sx, cy: cy + sy };
+}
+
 // 크기 표시: 같은 비율 "120%", 따로면 "가로×세로%"(예: "240×100%").
 export function sizeText(rec) {
   const box = boxScale(rec);
@@ -433,9 +495,36 @@ export class PadEditor {
     return this.deps.body.hasAttribute("data-phonepad");
   }
 
-  // 그 조작부를 지금 따로 다루는지(가로 피처폰의 CLR 만 조건부).
+  // 그 조작부를 지금 따로 다루는지(가로 피처폰의 CLR · 세로 직접 배치의 L·R 묶음만 조건부 — 묶음이면 L·R 은 묶음이 다룸).
   active(c) {
+    if (c.pair) return this.pairOn();
+    if (PAIR_OF[c.id]) return !this.pairOn();
     return c.phone !== "landscape" || (this.phone() && this.deps.landscape());
+  }
+
+  // L·R 묶음: 세로 방향 직접 배치(편집 중 포함)이고 L·R 이 둘 다 보일 때. "크게" · 기본 배치 · 가로는 따로(지금 그대로).
+  pairOn() {
+    if (orientationKey(this.deps.landscape()) !== PAIR_ORIENT || (!this.editing && this.placement() !== "custom")) return false;
+    return CONTROL_BY_ID.lr.pair.every((id) => {
+      const n = this.node(CONTROL_BY_ID[id]);
+      return Boolean(n) && !n.hidden && !n.hasAttribute("data-off") && n.offsetParent !== null;
+    });
+  }
+
+  // 묶음의 버튼 node 들(L·R).
+  parts(c) {
+    return c.pair.map((id) => this.node(CONTROL_BY_ID[id]));
+  }
+
+  // 조작부 상자(viewport px). 묶음은 두 버튼 둘레.
+  rectOf(c, node = this.node(c)) {
+    if (!c.pair) return node.getBoundingClientRect();
+    const rs = this.parts(c).map((n) => n.getBoundingClientRect());
+    const left = Math.min(...rs.map((r) => r.left));
+    const top = Math.min(...rs.map((r) => r.top));
+    const right = Math.max(...rs.map((r) => r.right));
+    const bottom = Math.max(...rs.map((r) => r.bottom));
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
   }
 
   // 배율 · 색 · 늘림을 거는 키. CLR 을 따로 다룰 때는 키패드에서 뺀다(키패드 크기 · 색이 CLR 에 번지지 않게).
@@ -445,6 +534,7 @@ export class PadEditor {
 
   // 자리 · 테두리를 다룰 만큼 보이는지. 안 쓰는 키(data-off)는 숨지만, 피처폰 키패드의 소프트 키 · CLR 은 흐리게 보인다.
   shown(c, node) {
+    if (c.pair) return this.active(c);
     if (!node || node.hidden || !this.active(c)) return false;
     return !node.hasAttribute("data-off") || (this.phone() && DIM_IDS.has(c.id));
   }
@@ -473,11 +563,23 @@ export class PadEditor {
       return;
     }
     this.defaultsCache = null;
-    const model = this.editing ? this.work : this.placement() === "big" ? this.bigLayout(landscape) : this.sideFor(this.currentSig(), landscape);
+    let model = this.editing ? this.work : this.placement() === "big" ? this.bigLayout(landscape) : this.sideFor(this.currentSig(), landscape);
+    if (model && !this.editing && this.active(CONTROL_BY_ID.lr) && !model.controls?.lr) model = this.pairMigrated(model);
     this.model = model ?? { controls: {} };
     body.setAttribute("data-pad-free", "");
     this.applyModel(this.model);
     if (this.editing) this.syncFrames();
+  }
+
+  // 예전 세로 저장(L·R 따로, 묶음 레코드 없음)을 읽을 때: 기본 자리를 재서 묶음 레코드로 옮긴다(pairFromSingles). 저장은 다음 저장 때.
+  // 두 버튼 자리가 다 저장돼 있으면 기본 자리를 재지 않는다(격자 reflow 없음 — 편집기로 저장한 배치는 늘 이 경우).
+  pairMigrated(model) {
+    const l = model.controls?.L;
+    const r = model.controls?.R;
+    const whole = [l, r].every((rec) => Number.isFinite(rec?.x) && Number.isFinite(rec?.y));
+    const def = whole ? { x: 0, y: 0, dx: 0, dy: 0 } : (this.defaultsCache ??= this.captureDefaults()).controls.lr;
+    if (!def) return model;
+    return { ...model, controls: { ...model.controls, lr: pairFromSingles(l, r, def) } };
   }
 
   // 모델 → skin 배율·색·늘림 override 묶음. 색 id → 지금 테마 hex.
@@ -574,6 +676,13 @@ export class PadEditor {
       if (!this.shown(c, node)) continue;
       const rec = model.controls?.[c.id];
       const whole = Number.isFinite(rec?.x) && Number.isFinite(rec?.y);
+      if (c.pair) {
+        const at = { ...(whole && Number.isFinite(rec.dx) && Number.isFinite(rec.dy) ? {} : defaults().controls.lr ?? { x: 0.5, y: 0.5, dx: 0, dy: 0 }) };
+        for (const k of ["x", "y", "dx", "dy"]) if (Number.isFinite(rec?.[k])) at[k] = rec[k];
+        const placed = this.placePair(c, at.x * rect.w, at.y * rect.h, at, rect);
+        placed.nodes.forEach((n, i) => this.setHit(n, c.pair[i], placed.sizes[i]));
+        continue;
+      }
       if (c.id === "screen") {
         this.positionScreen(rec, whole ? null : defaults().screen, rect);
         continue;
@@ -626,6 +735,7 @@ export class PadEditor {
 
   node(control) {
     const el = this.deps.el();
+    if (control.pair) return null;
     if (control.id === "screen") return el.stage;
     if (control.id === "dir") return el.dpad;
     return this.deps.pad().querySelector(control.sel);
@@ -660,6 +770,19 @@ export class PadEditor {
     }
     node.style.left = `${Math.round(cx - w / 2 - (ox - rect.left))}px`;
     node.style.top = `${Math.round(cy - h / 2 - (oy - rect.top))}px`;
+  }
+
+  // L·R 묶음을 (cx,cy) 가운데(두 버튼 가운데의 가운데, appRect 기준)에 놓는다 — 서로 간격 = rec.dx·dy(pairCenters 가 화면 안으로).
+  // 반환 = 옮긴 뒤 묶음 가운데(cx·cy)와 버튼 node·크기.
+  placePair(c, cx, cy, rec, rect) {
+    const nodes = this.parts(c);
+    for (const n of nodes) n.style.position = "absolute";
+    const sizes = nodes.map((n) => this.sizeOf(n));
+    const off = { x: (Number.isFinite(rec?.dx) ? rec.dx : 0) * rect.w, y: (Number.isFinite(rec?.dy) ? rec.dy : 0) * rect.h };
+    const p = pairCenters(cx, cy, off, sizes[0], sizes[1], rect.w, rect.h);
+    this.placeNode(nodes[0], p.l.cx, p.l.cy, sizes[0].w, sizes[0].h, rect);
+    this.placeNode(nodes[1], p.r.cx, p.r.cy, sizes[1].w, sizes[1].h, rect);
+    return { cx: p.cx, cy: p.cy, nodes, sizes };
   }
 
   sizeOf(node) {
@@ -711,6 +834,15 @@ export class PadEditor {
       // 화면 기본 가운데는 실제 게임 화면(.screen) 기준 — 넓은 stage 영역이 아닌 화면이 있는 자리.
       const node = c.id === "screen" ? (this.deps.el().screen ?? this.node(c)) : this.node(c);
       if (!this.shown(c, node)) continue;
+      if (c.pair) {
+        // 묶음 기본 = 두 버튼 기본 가운데의 가운데 + 차이(dx·dy), 크기 = 둘레 상자.
+        const at = this.parts(c).map((n) => n.getBoundingClientRect()).map((p) => ({ w: p.width, x: (p.left + p.width / 2 - rect.left) / rect.w, y: (p.top + p.height / 2 - rect.top) / rect.h }));
+        if (at.some((p) => p.w < 1)) continue;
+        controls[c.id] = { x: (at[0].x + at[1].x) / 2, y: (at[0].y + at[1].y) / 2, dx: at[1].x - at[0].x, dy: at[1].y - at[0].y };
+        const u = this.rectOf(c);
+        sizes[c.id] = { w: u.width, h: u.height };
+        continue;
+      }
       const r = node.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) continue;
       const cx = (r.left + r.width / 2 - rect.left) / rect.w;
@@ -822,6 +954,10 @@ export class PadEditor {
       }
       const base = def.controls[c.id];
       if (!base) continue;
+      if (c.pair && !saved?.controls?.[c.id]) {
+        seed.controls[c.id] = pairFromSingles(saved?.controls?.L, saved?.controls?.R, base);
+        continue;
+      }
       seed.controls[c.id] = { ...base, ...(saved?.controls?.[c.id] ?? {}) };
       if (!Number.isFinite(seed.controls[c.id].x)) seed.controls[c.id].x = base.x;
       if (!Number.isFinite(seed.controls[c.id].y)) seed.controls[c.id].y = base.y;
@@ -837,9 +973,10 @@ export class PadEditor {
     this.before = { placement: this.placement(), layout: this.deps.prefs().padLayout };
     this.workBySig = {};
     this.defaultsBySig = {};
+    // 작업본을 만들기 전에 편집 중으로 — 기본·크게 배치에서 들어와도 세로 L·R 묶음(pairOn)으로 작업본을 만든다.
+    this.editing = true;
     this.loadWork(landscape);
     this.selected = null;
-    this.editing = true;
     this.deps.setPlacement("custom", { silent: true });
     this.deps.hold(true);
     this.deps.relayout();
@@ -1021,7 +1158,18 @@ export class PadEditor {
         box.append(handle, badge);
         box.addEventListener("pointerdown", (e) => this.onDown(e, c.id, "move"));
         handle.addEventListener("pointerdown", (e) => this.onDown(e, c.id, "resize"));
-        f = { box, handle, badge, hx: null, hy: null };
+        f = { box, handle, badge, hx: null, hy: null, parts: null };
+        // L·R 묶음: 테두리 = 두 버튼 둘레, 잡는 자리 = 버튼 자리(둘 사이 빈 곳은 아래 조작부 · 격자가 받음).
+        if (c.pair) {
+          box.classList.add("padedit__sel--pair");
+          f.parts = c.pair.map((id) => {
+            const part = doc.createElement("div");
+            part.className = "padedit__part";
+            part.dataset.part = id;
+            box.append(part);
+            return part;
+          });
+        }
         if (c.id !== "screen") {
           f.hx = doc.createElement("div");
           f.hx.className = "padedit__handle padedit__handle--x";
@@ -1034,13 +1182,7 @@ export class PadEditor {
         this.framesLayer.append(box);
         this.frames.set(c.id, f);
       }
-      const r = node.getBoundingClientRect();
-      Object.assign(f.box.style, {
-        left: `${r.left - rect.left}px`,
-        top: `${r.top - rect.top}px`,
-        width: `${r.width}px`,
-        height: `${r.height}px`,
-      });
+      const r = this.fitFrame(c, f, node, rect);
       const on = this.selected === c.id;
       f.box.classList.toggle("is-on", on);
       f.box.classList.toggle("is-right", r.left + r.width / 2 - rect.left > rect.w / 2);
@@ -1052,6 +1194,19 @@ export class PadEditor {
       if (f.hx) f.hx.hidden = !on;
       if (f.hy) f.hy.hidden = !on;
     }
+  }
+
+  // 테두리 상자를 조작부 상자에 맞춘다(묶음은 둘레 + 버튼마다 잡는 자리). 반환 = 조작부 상자.
+  fitFrame(c, f, node, rect) {
+    const r = this.rectOf(c, node);
+    Object.assign(f.box.style, { left: `${r.left - rect.left}px`, top: `${r.top - rect.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    if (f.parts) {
+      this.parts(c).forEach((n, i) => {
+        const p = n.getBoundingClientRect();
+        Object.assign(f.parts[i].style, { left: `${p.left - r.left}px`, top: `${p.top - r.top}px`, width: `${p.width}px`, height: `${p.height}px` });
+      });
+    }
+    return r;
   }
 
   select(id) {
@@ -1104,7 +1259,7 @@ export class PadEditor {
     // 카드가 선택한 조작부·손잡이를 가리지 않게: 조작부가 화면 아래쪽이면 카드를 위로.
     const node = this.node(c);
     const rect = this.deps.appRect();
-    const nr = node?.getBoundingClientRect();
+    const nr = node || c.pair ? this.rectOf(c, node) : null;
     const lower = nr ? (nr.top + nr.height / 2 - rect.top) > rect.h * 0.5 : false;
     this.card.classList.toggle("padedit__card--top", lower);
     const rec = this.work.controls[c.id] ?? (this.work.controls[c.id] = { x: 0.5, y: 0.5, scale: 1 });
@@ -1224,7 +1379,7 @@ export class PadEditor {
     event.preventDefault();
     event.stopPropagation();
     this.select(id);
-    this.drag = { id, kind, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, ...this.grab(id) };
+    this.drag = { id, kind, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, ...this.grab(id, { x: event.clientX, y: event.clientY }) };
     const win = this.deps.win();
     // 손잡이·테두리 자체가 포인터를 잡아 두어(손가락이 벗어나도) 다른 요소로 새지 않게 — 리사이징이 늘 시작되게.
     event.currentTarget?.setPointerCapture?.(event.pointerId);
@@ -1237,19 +1392,38 @@ export class PadEditor {
     win.addEventListener("pointerdown", this.secondFn, { capture: true, passive: false });
   }
 
-  grab(id) {
-    const node = this.node(CONTROL_BY_ID[id]);
-    const r = node.getBoundingClientRect();
+  // 끌기 시작 상태. 크기 손잡이는 버튼 하나를 기준(anchor: ax·ay = 가운데, baseW·baseH = 크기)으로 잰다 — 보통은 조작부 자신,
+  // L·R 묶음은 누른 자리에 가까운 버튼(손잡이가 놓인 둘레 모서리 · 변의 버튼). 묶음 가운데(cx·cy) = 두 버튼 가운데의 가운데.
+  grab(id, at = null) {
+    const c = CONTROL_BY_ID[id];
+    const node = this.node(c);
+    const r = this.rectOf(c, node);
     const rect = this.deps.appRect();
     const rec = this.work.controls[id] ?? (this.work.controls[id] = { x: 0.5, y: 0.5, scale: 1 });
     const box = boxScale(rec);
+    let cx = r.left + r.width / 2 - rect.left;
+    let cy = r.top + r.height / 2 - rect.top;
+    let anchor = { node, x: cx, y: cy, w: r.width, h: r.height };
+    if (c.pair) {
+      const parts = this.parts(c).map((n) => {
+        const p = n.getBoundingClientRect();
+        return { node: n, x: p.left + p.width / 2 - rect.left, y: p.top + p.height / 2 - rect.top, w: p.width, h: p.height };
+      });
+      cx = (parts[0].x + parts[1].x) / 2;
+      cy = (parts[0].y + parts[1].y) / 2;
+      const dist = (p) => (at ? Math.hypot(at.x - rect.left - p.x, at.y - rect.top - p.y) : 0);
+      anchor = dist(parts[1]) < dist(parts[0]) ? parts[1] : parts[0];
+    }
     return {
-      cx: r.left + r.width / 2 - rect.left,
-      cy: r.top + r.height / 2 - rect.top,
+      cx,
+      cy,
       w: r.width,
       h: r.height,
-      baseW: Math.max(12, r.width),
-      baseH: Math.max(12, r.height),
+      anchor: anchor.node,
+      ax: anchor.x,
+      ay: anchor.y,
+      baseW: Math.max(12, anchor.w),
+      baseH: Math.max(12, anchor.h),
       scale: clampScale(rec.scale ?? 1),
       bx: box.x,
       by: box.y,
@@ -1319,8 +1493,9 @@ export class PadEditor {
     if (!this.drag || !this.pending) return;
     const d = this.drag;
     const rect = this.deps.appRect();
-    const node = this.node(CONTROL_BY_ID[d.id]);
-    if (!node) return;
+    const c = CONTROL_BY_ID[d.id];
+    const node = this.node(c);
+    if (!node && !c.pair) return;
     const dx = this.pending.x - d.startX;
     const dy = this.pending.y - d.startY;
     if (d.kind === "move") {
@@ -1329,8 +1504,9 @@ export class PadEditor {
       const others = this.otherBoxes(d.id, rect);
       const snapped = snapCenter(cx, cy, d.w, d.h, { left: 0, top: 0, w: rect.w, h: rect.h }, others, { snapOn: this.snapOn });
       ({ cx, cy } = clampCenter(snapped.cx, snapped.cy, d.w, d.h, rect.w, rect.h));
+      if (c.pair) ({ cx, cy } = this.placePair(c, cx, cy, this.work.controls[d.id], rect)); // 두 버튼 함께, 서로 간격 그대로
+      else this.placeNode(node, cx, cy, d.w, d.h, rect); // 화면·버튼 모두 같은 기준(현재 위치·offsetParent 원점)
       this.live = { cx, cy };
-      this.placeNode(node, cx, cy, d.w, d.h, rect); // 화면·버튼 모두 같은 기준(현재 위치·offsetParent 원점)
       this.drawGuides(snapped.guides, rect);
     } else if (d.kind === "resize-x" || d.kind === "resize-y") {
       this.resizeEdge(d, node, rect);
@@ -1340,8 +1516,9 @@ export class PadEditor {
       this.scaleBy(d, Math.hypot(p.x - q.x, p.y - q.y) / d.dist0, node, rect);
     } else {
       // 크기: 손잡이를 가운데에서 멀리 끌수록 커진다(모서리 무관·가운데 고정). 기기 픽셀 정수 칸은 skin.effScale 이 반올림.
+      // L·R 묶음은 손잡이 쪽 버튼(anchor) 가운데에서 잰다 — 두 버튼이 저마다 제 가운데에서 같은 배율로.
       const r0 = Math.hypot(d.baseW / 2, d.baseH / 2) || 1;
-      const now = Math.hypot(this.pending.x - (rect.left + d.cx), this.pending.y - (rect.top + d.cy));
+      const now = Math.hypot(this.pending.x - (rect.left + d.ax), this.pending.y - (rect.top + d.ay));
       this.scaleBy(d, now / r0, node, rect);
     }
     if (d.id === "keypad") this.placeClr(rect);
@@ -1378,6 +1555,8 @@ export class PadEditor {
     this.refreshLook(this.work);
     if (d.id === "screen") {
       this.positionScreen(rec, null, rect);
+    } else if (CONTROL_BY_ID[d.id].pair) {
+      this.placePair(CONTROL_BY_ID[d.id], d.cx, d.cy, rec, rect);
     } else {
       const size = this.sizeOf(node);
       this.placeNode(node, d.cx, d.cy, size.w, size.h, rect);
@@ -1388,15 +1567,17 @@ export class PadEditor {
   // 변 손잡이: 가로만(또는 세로만) 늘이고 줄인다. 모서리처럼 가운데 기준 — 손잡이와 가운데 사이 거리의 두 배가 그 방향 길이.
   // 손잡이가 화면 가운데 쪽 변에 있어, 어디에 놓인 조작부든 반대쪽 화면 끝까지 끌면 가로(세로) 100% 가 된다
   // (화면을 넘으면 화면 크기에서 멈추고 화면 안으로 밀려 들어온다). 격자 맞춤이면 100%·원래 비율에 붙는다.
+  // L·R 묶음은 손잡이 쪽 버튼(anchor) 하나의 길이로 재고(두 버튼이 같은 값), 버튼 하나는 화면의 절반까지 — 100% 맞춤 없음.
   resizeEdge(d, node, rect) {
     const rec = this.work.controls[d.id];
+    const pair = CONTROL_BY_ID[d.id].pair;
     const horiz = d.kind === "resize-x";
     const span = horiz ? rect.w : rect.h;
-    const size0 = horiz ? d.w : d.h;
-    const center = horiz ? d.cx : d.cy;
+    const size0 = horiz ? (pair ? d.baseW : d.w) : pair ? d.baseH : d.h;
+    const center = horiz ? d.ax : d.ay;
     const at = horiz ? this.pending.x - rect.left : this.pending.y - rect.top;
-    let want = Math.max(12, Math.min(span, 2 * Math.abs(at - center)));
-    const full = this.snapOn && span - want <= SNAP_TOL * 2;
+    let want = Math.max(12, Math.min(pair ? span / 2 : span, 2 * Math.abs(at - center)));
+    const full = !pair && this.snapOn && span - want <= SNAP_TOL * 2;
     if (full) want = span;
     const other = horiz ? d.by : d.bx;
     let mul = (horiz ? d.bx : d.by) * (want / size0);
@@ -1405,7 +1586,7 @@ export class PadEditor {
       if (horiz) setBox(rec, m, d.by);
       else setBox(rec, d.bx, m);
       this.refreshLook(this.work);
-      return this.sizeOf(node);
+      return this.sizeOf(pair ? d.anchor : node);
     };
     const len = (s) => (horiz ? s.w : s.h);
     let size = apply(mul);
@@ -1417,6 +1598,11 @@ export class PadEditor {
     for (let i = 0; i < 6 && len(size) > span + 0.5; i++) {
       mul *= (span / len(size)) * 0.998;
       size = apply(mul);
+    }
+    if (pair) {
+      const placed = this.placePair(CONTROL_BY_ID[d.id], d.cx, d.cy, rec, rect);
+      this.live = { cx: placed.cx, cy: placed.cy };
+      return;
     }
     const { cx, cy } = clampCenter(d.cx, d.cy, size.w, size.h, rect.w, rect.h);
     this.live = { cx, cy };
@@ -1436,7 +1622,7 @@ export class PadEditor {
       if (c.id === skipId) continue;
       const node = this.node(c);
       if (!this.shown(c, node) || !this.work.controls[c.id]) continue;
-      const r = node.getBoundingClientRect();
+      const r = this.rectOf(c, node);
       out.push({
         cx: r.left + r.width / 2 - rect.left,
         cy: r.top + r.height / 2 - rect.top,
@@ -1464,10 +1650,8 @@ export class PadEditor {
   syncSelectedFrame() {
     const f = this.frames.get(this.selected);
     if (!f) return;
-    const node = this.node(CONTROL_BY_ID[this.selected]);
-    const rect = this.deps.appRect();
-    const r = node.getBoundingClientRect();
-    Object.assign(f.box.style, { left: `${r.left - rect.left}px`, top: `${r.top - rect.top}px`, width: `${r.width}px`, height: `${r.height}px` });
+    const c = CONTROL_BY_ID[this.selected];
+    this.fitFrame(c, f, this.node(c), this.deps.appRect());
   }
 
   // 끌기 리스너·rAF·임시 상태를 모두 해제(업·취소·오버레이 철거 공용 — 재진입 때 깨끗하게).

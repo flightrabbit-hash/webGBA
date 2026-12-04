@@ -1,6 +1,7 @@
 // 직접 배치(패드 자율배치 에디터) — 게임 첫 실행 적용 시험(헤드리스, 로컬 서버 tools/test/mp-local.mjs 가 web/dist 를 내줌, 롬 없는 예제만).
 //   node web/test/web-pad-first-open.mjs [--dist <web/dist>] [--engine chromium|webkit] [--shots <캡처 폴더>]
 // 1) 게임 안에서 배치 저장 → 닫기 → 첫 열기·두 번째 열기·앱 다시 시작 후 첫 열기가 저장 직후 자리와 같음(.wgba GBA·.wmba 모바일, 세로·가로).
+//    GBA 저장의 L·R = 세로 묶음 레코드 하나(lr) · 가로 따로(L·R).
 // 2) 게임 없이(라이브러리) "키패드" 집합(= .wmba 피처폰 키패드, 레이아웃 키에 phone) 배치 저장 → .wmba 첫 열기에 그 자리.
 // 3) 게임을 연 뒤 resize 이벤트 없이 화면 상자(.app) 크기가 바뀜(아이폰 홈 화면 앱 — 파일 고르기 등을 닫은 직후) → 다음 프레임에
 //    배치를 다시 계산해 저장 비율 자리로(전에는 게임을 다시 열 때까지 옛 크기 px 에 남음) · 상자가 그대로면 다시 계산하지 않음.
@@ -141,6 +142,12 @@ async function reopenChecks(view, game) {
     const sig = await editAndSave(page);
     await page.waitForTimeout(150);
     const saved = await snap(page);
+    if (game === "gba") {
+      // L·R: 세로 = 묶음 레코드 하나(lr), 가로 = L·R 따로.
+      const portrait = view.width < view.height;
+      const side = await page.evaluate(({ sig, orient }) => JSON.parse(localStorage.getItem("webgba.prefs")).padLayout?.[sig]?.[orient]?.controls ?? {}, { sig, orient: portrait ? "portrait" : "landscape" });
+      ok(`${key}: 저장 L·R = ${portrait ? "묶음 하나(lr)" : "따로(L·R)"}`, portrait ? Boolean(side.lr) && !side.L && !side.R : Boolean(side.L && side.R) && !side.lr, Object.keys(side).join(","));
+    }
     await closeGame(page);
     await openGame(page, game);
     const first = await snap(page);

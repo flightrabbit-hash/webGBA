@@ -7,7 +7,7 @@ import {
   normalizeLayout, hasLayout, orientationKey, clampScale, scalePercent, scaleStep,
   clampCenter, snapCenter, colorChoices, colorHexOf, activeColorId, CONTROL_BY_ID,
   layoutSignature, CONTROLS, PadEditor, boxScale, stretchOf, setBox, sizeText, isStretched, STRETCH_MAX, separate,
-  phoneKeypadGaps, PHONE_ROWS, PHONE_OLD_LAYOUT,
+  phoneKeypadGaps, PHONE_ROWS, PHONE_OLD_LAYOUT, PAIR_ORIENT, pairFromSingles, pairCenters,
 } from "../src/js/pad-editor.js";
 import * as PX from "../src/js/pixel-ui.js";
 import { comboZone, comboHit, keyMargin } from "../src/js/pad.js";
@@ -443,4 +443,95 @@ test("skin tile key (phone keypad): stretch widens tile cells, picked color reco
   skin.colorHex = {};
   skin.drawKey("N1");
   assert.equal(last, other, "color only on the picked key");
+});
+
+test("L·R pair (portrait only): one control over L·R, outside the signature, keys L·R, kept only in portrait records", () => {
+  const lr = CONTROL_BY_ID.lr;
+  assert.deepEqual(lr.pair, ["L", "R"]);
+  assert.deepEqual(lr.keys, ["L", "R"]);
+  assert.equal(lr.sig, false);
+  assert.equal(PAIR_ORIENT, "portrait");
+  const ids = CONTROLS.map((c) => c.id);
+  assert.ok(ids.indexOf("lr") > ids.indexOf("L") && ids.indexOf("lr") > ids.indexOf("R"), "placed after L·R (positionAll order)");
+  const sig = "L,R,SELECT,START,a,b,dir";
+  const out = normalizeLayout({ [sig]: {
+    portrait: { controls: { lr: { x: 0.5, y: 0.2, dx: 0.7, dy: 0, scale: 1.25, color: "accent" } } },
+    landscape: { controls: { lr: { x: 0.5, y: 0.2, dx: 0.7, dy: 0 }, L: { x: 0.1, y: 0.1 } } },
+  } });
+  assert.deepEqual(out[sig].portrait.controls.lr, { x: 0.5, y: 0.2, dx: 0.7, dy: 0, scale: 1.25, color: "accent" });
+  assert.equal(out[sig].landscape.controls.lr, undefined, "landscape keeps L·R apart");
+  assert.deepEqual(out[sig].landscape.controls.L, { x: 0.1, y: 0.1 });
+  const wild = normalizeLayout({ [sig]: { portrait: { controls: { lr: { x: 0.5, y: 0.2, dx: 3, dy: -2, sx: 2.5, sy: 1 } } } } });
+  assert.deepEqual(wild[sig].portrait.controls.lr, { x: 0.5, y: 0.2, dx: 1, dy: -1, scale: 1, sx: 2.5, sy: 1 });
+});
+
+test("pairFromSingles: old portrait L·R records → one pair record, both centers stay where they were", () => {
+  const def = { x: 0.5, y: 0.3, dx: 0.6, dy: 0 };
+  // 둘 다 자리 있음: 가운데의 가운데 + 차이(다른 줄이어도 그대로 — 화면에서 안 움직임)
+  const both = pairFromSingles({ x: 0.2, y: 0.4 }, { x: 0.9, y: 0.5 }, def);
+  assert.ok(Math.abs(both.x - 0.55) < 1e-9 && Math.abs(both.y - 0.45) < 1e-9 && Math.abs(both.dx - 0.7) < 1e-9 && Math.abs(both.dy - 0.1) < 1e-9, JSON.stringify(both));
+  assert.ok(Math.abs(both.x - both.dx / 2 - 0.2) < 1e-9 && Math.abs(both.x + both.dx / 2 - 0.9) < 1e-9, "L·R centers unchanged");
+  // 한쪽만 자리: 다른 쪽은 기본 자리(def 가운데 ± dx/2)
+  const one = pairFromSingles({ x: 0.3, y: 0.6 }, undefined, def);
+  assert.ok(Math.abs(one.x - (0.3 + 0.8) / 2) < 1e-9 && Math.abs(one.dx - 0.5) < 1e-9 && Math.abs(one.dy - (0.3 - 0.6)) < 1e-9, JSON.stringify(one));
+  // 값이 없으면 기본 묶음
+  assert.deepEqual(pairFromSingles(undefined, undefined, def), { x: 0.5, y: 0.3, dx: 0.6, dy: 0 });
+  // 크기만(예전 scale 만 저장): 자리는 기본, 크기 = 큰 쪽
+  assert.deepEqual(pairFromSingles({ scale: 1.25 }, { scale: 1.5 }, def), { x: 0.5, y: 0.3, dx: 0.6, dy: 0, scale: 1.5 });
+  // 크기 = 상자(가로 × 세로)가 큰 쪽, 같으면 L · 색 = L 먼저, 없으면 R
+  assert.deepEqual(pairFromSingles({ x: 0.2, y: 0.3, scale: 1.2, color: "pill" }, { x: 0.8, y: 0.3, scale: 1.2, color: "accent" }, def), { x: 0.5, y: 0.3, dx: 0.6000000000000001, dy: 0, scale: 1.2, color: "pill" });
+  const wide = pairFromSingles({ x: 0.2, y: 0.3, scale: 1.5 }, { x: 0.8, y: 0.3, scale: 1, sx: 2.5, sy: 1, color: "rs" }, def);
+  assert.equal(wide.scale, 1);
+  assert.equal(wide.sx, 2.5);
+  assert.equal(wide.sy, 1);
+  assert.equal(wide.color, "rs");
+});
+
+test("pairCenters: keeps the L→R gap, fits the box on screen, narrows the gap only when both cannot fit", () => {
+  const a = { w: 60, h: 20 };
+  // 그대로: L = 가운데 − 간격/2, R = 가운데 + 간격/2
+  const plain = pairCenters(200, 100, { x: 300, y: 0 }, a, a, 400, 800);
+  assert.deepEqual([plain.l.cx, plain.r.cx, plain.l.cy, plain.cx], [50, 350, 100, 200]);
+  // 끌어서 오른쪽 끝을 넘으면 둘이 함께 들어옴(간격 그대로)
+  const pushed = pairCenters(260, 100, { x: 300, y: 0 }, a, a, 400, 800);
+  assert.equal(pushed.r.cx - pushed.l.cx, 300);
+  assert.equal(pushed.r.cx + 30, 400, "R right edge on the screen edge");
+  assert.equal(pushed.cx, 220, "pair center moved in with the box");
+  // 버튼이 커서 나란히 안 들어가면 간격만 좁힘(화면 폭 안)
+  const big = { w: 180, h: 40 };
+  const tight = pairCenters(200, 100, { x: 300, y: 0 }, big, big, 400, 800);
+  assert.equal(tight.r.cx - tight.l.cx, 220);
+  assert.equal(tight.l.cx - 90, 0);
+  assert.equal(tight.r.cx + 90, 400);
+  // 세로 차이(dy)도 그대로, 위로 넘치면 함께 내려옴
+  const rows = pairCenters(200, 5, { x: 200, y: 40 }, a, a, 400, 800);
+  assert.equal(rows.r.cy - rows.l.cy, 40);
+  assert.equal(rows.l.cy - 10, 0);
+});
+
+test("PadEditor L·R pair: on only in portrait custom/editing with both L·R shown — L·R then off, landscape/big/default unchanged", () => {
+  const ed = new PadEditor();
+  let land = false;
+  let place = "custom";
+  const nodes = { ".key--l": { hidden: false, offsetParent: {}, hasAttribute: () => false }, ".key--r": { hidden: false, offsetParent: {}, hasAttribute: () => false } };
+  ed.init({ body: { hasAttribute: () => false }, landscape: () => land, prefs: () => ({ padPlacement: place }), pad: () => ({ querySelector: (s) => nodes[s] ?? null }), el: () => ({}) });
+  const lr = CONTROL_BY_ID.lr;
+  assert.equal(ed.active(lr), true, "portrait custom: pair");
+  assert.equal(ed.active(CONTROL_BY_ID.L), false);
+  assert.equal(ed.active(CONTROL_BY_ID.R), false);
+  assert.equal(ed.shown(lr, null), true);
+  assert.equal(ed.node(lr), null, "pair has no node of its own");
+  land = true;
+  assert.equal(ed.active(lr), false, "landscape: L·R apart");
+  assert.equal(ed.active(CONTROL_BY_ID.L), true);
+  land = false;
+  place = "big";
+  assert.equal(ed.active(lr), false, "big preset: L·R apart (own grouping)");
+  ed.editing = true;
+  assert.equal(ed.active(lr), true, "editing (entered from big/default) = custom");
+  ed.editing = false;
+  place = "custom";
+  nodes[".key--r"].offsetParent = null;
+  assert.equal(ed.active(lr), false, "R not shown (wmba · keypad set) → no pair");
+  assert.equal(ed.active(CONTROL_BY_ID.L), true);
 });

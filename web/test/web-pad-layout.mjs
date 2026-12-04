@@ -8,6 +8,9 @@
 //        키는 칸 수로 늘어 픽셀 그대로(캔버스 css 크기 × dpr = 캔버스 픽셀, 배율 정수) · 크기 표시·"원래 비율" · 저장 → 다시 열기 같은 상자 ·
 //        누르는 자리(pad.measure)도 늘어난 키 · 방향 조작부 가로만 늘이기(그림 그대로·상자만, 가로 피처폰) · 화면은 변 손잡이 없음 ·
 //        카드 한 줄 버튼·값 위·아래 일치, 글자 잉크 세로 가운데(1 기기 픽셀 이내).
+// pair = 세로 직접 배치의 L·R 묶음(0.14.3): 테두리 하나(L · R) · L 또는 R 을 끌면 둘이 함께(서로 간격 그대로) · 둘 사이 빈 곳은 잡지 않음 ·
+//        모서리 · 변 손잡이 = 두 버튼 같은 크기 · 저장 = 묶음 레코드 하나(lr, L·R 따로 없음) → 다시 열기 그 자리 · 예전 세로 저장(L·R 따로)은
+//        두 버튼 가운데 그대로 묶음으로 읽음(크기 = 큰 쪽) · 가로는 L·R 따로(L 을 끌어도 R 그대로, 저장 L·R).
 // big = "크게" 배치: 커진 버튼끼리·게임 화면과 겹치지 않음(A·B·C·D = 위쪽 원, 방향 = 원, 나머지 = 상자) · B 가운데 = B 만,
 //        A 가운데 = A 만(전에는 A 가 B 를 덮어 A+B) · 자유 배치에서도 버튼 상자 밖 여백(기본 배치와 같은 식)을 누르면 그 버튼,
 //        여백 밖(게임 화면 가운데)은 pad 가 받지 않음 · .wmba 는 피처폰 키패드 기본 배치 그대로(이미 남은 칸 가득).
@@ -23,7 +26,7 @@ const args = process.argv.slice(2);
 const opt = {};
 for (let i = 0; i < args.length; i++) opt[args[i].replace(/^--/, "")] = args[++i];
 const ENGINE = opt.engine ?? "chromium";
-const ONLY = new Set(String(opt.only ?? "soft,stretch,big").split(","));
+const ONLY = new Set(String(opt.only ?? "soft,stretch,big,pair").split(","));
 const SHOTS = opt.shots ?? "";
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 const require = createRequire(process.env.PLAYWRIGHT_DIR ? path.join(process.env.PLAYWRIGHT_DIR, "noop.js") : import.meta.url);
@@ -552,8 +555,204 @@ async function marginChecks(view) {
   }
 }
 
+// ---- L·R 묶음(세로 직접 배치) ----
+const GBA_SIG = "L,R,SELECT,START,a,b,dir";
+// L·R 상자(.app 기준 px)·가운데(px·비율).
+const lrBoxes = (page) => page.evaluate(() => {
+  const app = document.getElementById("app").getBoundingClientRect();
+  const out = {};
+  for (const [id, s] of [["L", ".key--l"], ["R", ".key--r"]]) {
+    const r = document.querySelector(s).getBoundingClientRect();
+    const cx = r.left + r.width / 2 - app.left;
+    const cy = r.top + r.height / 2 - app.top;
+    out[id] = { l: r.left - app.left, t: r.top - app.top, w: r.width, h: r.height, cx, cy, fx: +(cx / app.width).toFixed(3), fy: +(cy / app.height).toFixed(3) };
+  }
+  out.W = app.width;
+  out.H = app.height;
+  return out;
+});
+const frameLabels = (page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll(".padedit__sel")].map((n) => [n.dataset.ctl, n.dataset.label])));
+const savedSide = (page, orient) => page.evaluate(({ sig, orient }) => JSON.parse(localStorage.getItem("webgba.prefs")).padLayout?.[sig]?.[orient]?.controls ?? null, { sig: GBA_SIG, orient });
+
+// 묶음 테두리의 버튼 자리(L 또는 R)를 실제로 그 자리에 있는 요소(elementFromPoint)로 눌러 끈다 — 손가락이 버튼 위를 잡는 것과 같음.
+const dragPart = (page, part, dx, dy) => page.evaluate(async ({ part, dx, dy }) => {
+  const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  const target = document.querySelector(`.padedit__sel[data-ctl="lr"] .padedit__part[data-part="${part}"]`);
+  const r = target.getBoundingClientRect();
+  const x = r.left + r.width / 2;
+  const y = r.top + r.height / 2;
+  const hit = document.elementFromPoint(x, y);
+  const fire = (type, node, px, py) => node.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 43, pointerType: "touch", isPrimary: true, clientX: px, clientY: py }));
+  fire("pointerdown", hit, x, y);
+  for (let i = 1; i <= 8; i++) {
+    fire("pointermove", window, x + (dx * i) / 8, y + (dy * i) / 8);
+    await frame();
+  }
+  fire("pointerup", window, x + dx, y + dy);
+  await frame();
+  return { hit: hit === target, sel: window.webgba.padEditor.selected };
+}, { part, dx, dy });
+
+// 변 손잡이(가로만)를 상자 바깥쪽으로 dist px.
+const stretchOut = async (page, id, dist) => {
+  const sign = await page.evaluate((id) => {
+    window.webgba.padEditor.select(id);
+    const box = document.querySelector(`.padedit__sel[data-ctl="${id}"]`);
+    const h = box.querySelector(".padedit__handle--x").getBoundingClientRect();
+    const b = box.getBoundingClientRect();
+    return h.left + h.width / 2 > b.left + b.width / 2 ? 1 : -1;
+  }, id);
+  return drag(page, id, "resize-x", sign * dist, 0);
+};
+
+async function pairPortraitChecks() {
+  const view = { label: "세로", width: 390, height: 844 };
+  const key = `${ENGINE} 세로 gba 묶음`;
+  const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom" } });
+  try {
+    await openGame(page, BIG_GAMES.gba);
+    const plain = await lrBoxes(page);
+    await page.evaluate(() => window.webgba.padEditor.startEdit(false));
+    await page.waitForTimeout(150);
+    const start = await lrBoxes(page);
+    const frames = await frameLabels(page);
+    ok(`${key}: 편집 — L·R 테두리 하나("L · R") · L·R 따로 테두리 없음 · 시작 자리 = 게임 화면 자리`, frames.lr === "L · R" && !frames.L && !frames.R && sameBox(start.L, plain.L) && sameBox(start.R, plain.R), JSON.stringify({ frames: Object.keys(frames), start, plain }));
+    const mid = await page.evaluate(() => {
+      const b = document.querySelector('.padedit__sel[data-ctl="lr"]').getBoundingClientRect();
+      const hit = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+      return { cls: String(hit?.className ?? ""), inPair: Boolean(hit?.closest?.('.padedit__sel[data-ctl="lr"]')), w: Math.round(b.width) };
+    });
+    ok(`${key}: 묶음 테두리(폭 ${mid.w}px) 가운데 빈 곳은 묶음이 잡지 않음(그 자리 = ${mid.cls || "없음"})`, !mid.inPair, JSON.stringify(mid));
+    await shot(page, `pair_${ENGINE}_세로_1_끌기전`);
+    const gap0 = start.R.cx - start.L.cx;
+    const d1 = await dragPart(page, "L", 0, 220);
+    const m1 = await lrBoxes(page);
+    ok(`${key}: L 을 잡아 아래로 끌면 L·R 함께(L ${Math.round(m1.L.cy - start.L.cy)}px · R ${Math.round(m1.R.cy - start.R.cy)}px, 간격 ${Math.round(gap0)}px 그대로)`, d1.hit && d1.sel === "lr" && m1.L.cy - start.L.cy > 150 && near(m1.L.cy - start.L.cy, m1.R.cy - start.R.cy, 1) && near(m1.R.cx - m1.L.cx, gap0, 1) && near(m1.R.cy - m1.L.cy, start.R.cy - start.L.cy, 1), JSON.stringify({ d1, start, m1 }));
+    const d2 = await dragPart(page, "R", -40, -80);
+    const m2 = await lrBoxes(page);
+    ok(`${key}: R 을 잡아 끌어도 L·R 함께(가로 ${Math.round(m2.L.cx - m1.L.cx)}/${Math.round(m2.R.cx - m1.R.cx)}px · 세로 ${Math.round(m2.L.cy - m1.L.cy)}/${Math.round(m2.R.cy - m1.R.cy)}px) · 화면 안`, d2.hit && near(m2.L.cx - m1.L.cx, m2.R.cx - m1.R.cx, 1) && near(m2.L.cy - m1.L.cy, m2.R.cy - m1.R.cy, 1) && m2.R.cy - m1.R.cy < -40 && near(m2.R.cx - m2.L.cx, gap0, 1) && m2.L.l >= -0.5 && m2.R.l + m2.R.w <= m2.W + 0.5, JSON.stringify({ d2, m1, m2 }));
+    await growBy(page, "lr", 30);
+    const m3 = await lrBoxes(page);
+    const badge = await page.evaluate(() => document.querySelector('.padedit__sel[data-ctl="lr"] .padedit__badge').textContent);
+    const rec3 = await page.evaluate(() => ({ ...window.webgba.padEditor.work.controls.lr }));
+    // 간격 = 저장 간격, 단 커진 두 버튼이 나란히 화면에 안 들어가면 화면 폭 − 버튼 폭까지만(저장 값 dx 는 그대로).
+    const gap3 = Math.min(gap0, m3.W - m3.L.w);
+    ok(`${key}: 모서리 손잡이 = 두 버튼 같은 크기로(${Math.round(m2.L.w)} → ${Math.round(m3.L.w)}/${Math.round(m3.R.w)}px, ${badge}) · 간격 ${Math.round(m3.R.cx - m3.L.cx)}px = min(저장 ${Math.round(gap0)}, 화면 안 ${Math.round(m3.W - m3.L.w)}) · 저장 간격 그대로`, m3.L.w > m2.L.w + 4 && near(m3.L.w, m3.R.w, 0.5) && near(m3.L.h, m3.R.h, 0.5) && near(m3.R.cx - m3.L.cx, gap3, 1) && m3.L.l >= -0.5 && m3.R.l + m3.R.w <= m3.W + 0.5 && near(rec3.dx * m3.W, gap0, 1) && rec3.scale > 1 && /^L · R \d+%$/.test(badge), JSON.stringify({ m2, m3, rec3, badge }));
+    await stretchOut(page, "lr", 24);
+    const m4 = await lrBoxes(page);
+    const rec4 = await page.evaluate(() => ({ ...window.webgba.padEditor.work.controls.lr }));
+    ok(`${key}: 변 손잡이(가로만) = 두 버튼 같은 폭으로 늘어남(${Math.round(m3.L.w)} → ${Math.round(m4.L.w)}/${Math.round(m4.R.w)}px, 높이 그대로) · 화면 안`, m4.L.w > m3.L.w + 4 && near(m4.L.w, m4.R.w, 0.5) && near(m4.L.h, m3.L.h, 0.5) && near(m4.R.h, m3.R.h, 0.5) && Number.isFinite(rec4.sx) && m4.L.l >= -0.5 && m4.R.l + m4.R.w <= m4.W + 0.5, JSON.stringify({ m3, m4, rec4 }));
+    await page.evaluate(() => window.webgba.padEditor.select(null));
+    await shot(page, `pair_${ENGINE}_세로_2_끌기뒤`);
+    await page.evaluate(() => window.webgba.padEditor.save());
+    await page.waitForTimeout(150);
+    const saved = await lrBoxes(page);
+    const side = await savedSide(page, "portrait");
+    ok(`${key}: 저장 = 묶음 레코드 하나(lr: x·y·dx·dy·크기, L·R 따로 없음) · 저장 직후 게임 화면 = 편집 끝 자리`, side?.lr && ["x", "y", "dx", "dy", "scale", "sx", "sy"].every((k) => Number.isFinite(side.lr[k])) && !side.L && !side.R && sameBox(saved.L, m4.L) && sameBox(saved.R, m4.R), JSON.stringify({ side, saved, m4 }));
+    await closeGame(page);
+    await openGame(page, BIG_GAMES.gba);
+    const again = await lrBoxes(page);
+    const hits = await page.evaluate(() => {
+      const pad = window.webgba.pad;
+      pad.invalidate();
+      const m = pad.measure();
+      const at = (name) => {
+        const k = m.keys.find((x) => x.name === name);
+        return k ? pad.hit(k.cx, k.cy, "keys", null) : null;
+      };
+      return { L: at("L"), R: at("R") };
+    });
+    ok(`${key}: 다시 열기 = 저장한 자리 · 크기(L·R) · 누르면 그 버튼`, sameBox(again.L, saved.L) && sameBox(again.R, saved.R) && hits.L?.join() === "L" && hits.R?.join() === "R", JSON.stringify({ again, saved, hits }));
+    await shot(page, `pair_${ENGINE}_세로_3_다시열기`);
+  } finally {
+    await context.close();
+  }
+}
+
+async function pairLandscapeChecks() {
+  const view = { label: "가로", width: 844, height: 390 };
+  const key = `${ENGINE} 가로 gba`;
+  const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom" } });
+  try {
+    await openGame(page, BIG_GAMES.gba);
+    const plain = await lrBoxes(page);
+    await page.evaluate(() => window.webgba.padEditor.startEdit(true));
+    await page.waitForTimeout(150);
+    const start = await lrBoxes(page);
+    const frames = await frameLabels(page);
+    ok(`${key}: 편집 — L·R 따로 테두리(묶음 없음) · 시작 자리 = 게임 화면 자리`, frames.L === "L" && frames.R === "R" && !frames.lr && sameBox(start.L, plain.L) && sameBox(start.R, plain.R), JSON.stringify({ frames: Object.keys(frames) }));
+    await shot(page, `pair_${ENGINE}_가로_1_끌기전`);
+    await drag(page, "L", "move", 120, 80);
+    await growBy(page, "L", 20);
+    const m1 = await lrBoxes(page);
+    ok(`${key}: L 을 끌고 키워도 R 그대로(L ${Math.round(m1.L.cx - start.L.cx)}·${Math.round(m1.L.cy - start.L.cy)}px · ${Math.round(start.L.w)} → ${Math.round(m1.L.w)}px)`, m1.L.cx - start.L.cx > 80 && m1.L.cy - start.L.cy > 40 && m1.L.w > start.L.w + 4 && sameBox(m1.R, start.R), JSON.stringify({ start, m1 }));
+    await page.evaluate(() => window.webgba.padEditor.select(null));
+    await shot(page, `pair_${ENGINE}_가로_2_끌기뒤`);
+    await page.evaluate(() => window.webgba.padEditor.save());
+    await page.waitForTimeout(150);
+    const side = await savedSide(page, "landscape");
+    await closeGame(page);
+    await openGame(page, BIG_GAMES.gba);
+    const again = await lrBoxes(page);
+    ok(`${key}: 저장 = L·R 따로(묶음 레코드 없음) → 다시 열기 그 자리`, side?.L && side?.R && !side.lr && sameBox(again.L, m1.L) && sameBox(again.R, m1.R), JSON.stringify({ side, again, m1 }));
+  } finally {
+    await context.close();
+  }
+}
+
+// 예전 세로 저장(0.14.2 까지 — L·R 따로): 두 버튼 가운데 그대로 묶음으로 읽고(크기 = 큰 쪽), 편집 · 저장하면 묶음 레코드로 바뀜.
+async function pairLegacyChecks() {
+  const view = { label: "세로", width: 390, height: 844 };
+  const key = `${ENGINE} 세로 gba 예전 저장`;
+  const base = await (async () => {
+    const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout: { [GBA_SIG]: { portrait: { controls: { a: { scale: 1 } } } } } } });
+    try {
+      await openGame(page, BIG_GAMES.gba);
+      return await lrBoxes(page);
+    } finally {
+      await context.close();
+    }
+  })();
+  const L = { x: 0.25, y: 0.55, scale: 1.25, color: "accent" };
+  const R = { x: 0.75, y: 0.58 };
+  const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout: { [GBA_SIG]: { portrait: { controls: { L, R } } } } } });
+  try {
+    await openGame(page, BIG_GAMES.gba);
+    const got = await lrBoxes(page);
+    ok(`${key}(L·R 자리 다름 · L 만 1.25배): 두 버튼 가운데 = 저장한 자리 그대로(L ${got.L.fx},${got.L.fy} · R ${got.R.fx},${got.R.fy}) · 둘 다 큰 쪽 크기`, near(got.L.fx, L.x) && near(got.L.fy, L.y) && near(got.R.fx, R.x) && near(got.R.fy, R.y) && near(got.L.w, got.R.w, 0.5) && got.R.w > base.R.w * 1.15, JSON.stringify({ got, base }));
+    await page.evaluate(() => window.webgba.padEditor.startEdit(false));
+    await page.waitForTimeout(150);
+    const start = await lrBoxes(page);
+    const work = await page.evaluate(() => ({ ...window.webgba.padEditor.work.controls.lr, L: window.webgba.padEditor.work.controls.L ?? null }));
+    ok(`${key}: 편집 시작 = 묶음(가운데 ${work.x?.toFixed(3)},${work.y?.toFixed(3)} · 간격 ${work.dx?.toFixed(3)},${work.dy?.toFixed(3)} · 색 ${work.color}) · 자리 그대로`, near(work.x, 0.5, 0.001) && near(work.y, 0.565, 0.001) && near(work.dx, 0.5, 0.001) && near(work.dy, 0.03, 0.001) && work.scale === 1.25 && work.color === "accent" && !work.L && sameBox(start.L, got.L) && sameBox(start.R, got.R), JSON.stringify({ work, start, got }));
+    await page.evaluate(() => window.webgba.padEditor.save());
+    await page.waitForTimeout(150);
+    const side = await savedSide(page, "portrait");
+    ok(`${key}: 저장하면 묶음 레코드로(L·R 따로 없음)`, side?.lr && !side.L && !side.R && near(side.lr.dx, 0.5, 0.001), JSON.stringify(side));
+    await shot(page, `pair_${ENGINE}_세로_4_예전저장`);
+  } finally {
+    await context.close();
+  }
+  const { context: c2, page: p2 } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout: { [GBA_SIG]: { portrait: { controls: { L: { scale: 1.25 } } } } } } });
+  try {
+    await openGame(p2, BIG_GAMES.gba);
+    const got = await lrBoxes(p2);
+    // 기본 자리는 화면 끝 가까이라 커진 버튼은 화면 안으로 — 안쪽으로 밀리는 거리는 커진 폭의 반 이하(옛 코드도 L 은 같은 만큼 밀림).
+    const grow = (got.L.w - base.L.w) / 2 + 1;
+    const inward = { L: got.L.cx - base.L.cx, R: base.R.cx - got.R.cx };
+    ok(`${key}(크기만 · L 1.25배): 둘 다 1.25배 · 기본 자리에서 안쪽으로만 ${Math.round(inward.L)}/${Math.round(inward.R)}px(커진 폭 반 ${Math.round(grow)}px 이하) · 같은 줄 · 화면 안`, near(got.L.w, got.R.w, 0.5) && got.R.w > base.R.w * 1.15 && inward.L >= -1 && inward.L <= grow && inward.R >= -1 && inward.R <= grow && near(got.L.cy, base.L.cy, 1) && near(got.R.cy, base.R.cy, 1) && got.L.l >= -0.5 && got.R.l + got.R.w <= got.W + 0.5, JSON.stringify({ got, base }));
+  } finally {
+    await c2.close();
+  }
+}
+
 const VIEWS = [{ label: "세로", width: 390, height: 844 }, { label: "가로", width: 844, height: 390 }];
 try {
+  if (ONLY.has("pair")) {
+    await pairPortraitChecks();
+    await pairLandscapeChecks();
+    await pairLegacyChecks();
+  }
   if (ONLY.has("big")) {
     for (const view of VIEWS) {
       for (const game of ["gba", "fight", "mob"]) await bigChecks(view, game);

@@ -5847,6 +5847,31 @@ body[data-pad-edit][data-layout="portrait"] .bar {
   background: var(--accent-soft);
 }
 
+/* 세로 L·R 묶음: 테두리는 두 버튼 둘레, 잡는 자리는 버튼 자리만(둘 사이 빈 곳은 아래 조작부·격자가 받음). 선택 면도 버튼 자리. */
+.padedit__sel--pair {
+  pointer-events: none;
+}
+
+.padedit__sel--pair > .padedit__handle,
+.padedit__part {
+  pointer-events: auto;
+}
+
+.padedit__part {
+  position: absolute;
+  outline: 2px dashed var(--text-dim);
+  outline-offset: -2px;
+}
+
+.padedit__sel--pair.is-on {
+  background: none;
+}
+
+.padedit__sel--pair.is-on > .padedit__part {
+  outline-color: var(--accent);
+  background: var(--accent-soft);
+}
+
 /* 게임이 없을 때 화면 자리 이름표(중립 면 위). 선택하면 배지가 대신한다. */
 body[data-view="start"] .padedit__sel[data-ctl="screen"]:not(.is-on)::after {
   content: attr(data-label);
