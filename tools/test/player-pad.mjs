@@ -134,6 +134,10 @@ test("wmba 키 배치 버전: 옛 설정 = wmba 게임 키 · keypad 터치 배�
   assert.deepEqual(got.patch, { wmbaKeysVersion: WMBA_KEYS_VERSION, gameKeys: { "com.example.fight": { P: ["KeyU"] } }, padLayout: { "a,b,dir": { portrait: { controls: {} } } } });
   assert.equal(wmbaKeysReset({ ...old, ...got.patch }), null, "새 버전이면 다시 지우지 않음(사용자가 다시 바꾼 값 유지)");
   assert.deepEqual(wmbaKeysReset({}), { patch: { wmbaKeysVersion: WMBA_KEYS_VERSION }, removed: 0 }, "설정이 없으면 버전만");
+  // 웹 0.14.3 피처폰 키패드 직접 배치(signature 에 phone)는 새 키패드로 만든 값 — wmba 를 처음 열 때도 남김
+  const phone = wmbaKeysReset({ padLayout: { "keypad,phone": { portrait: { controls: {} } }, "dir,keypad,phone": { landscape: { controls: {} } }, "dir,keypad": { portrait: { controls: {} } } } });
+  assert.equal(phone.removed, 1);
+  assert.deepEqual(Object.keys(phone.patch.padLayout), ["keypad,phone", "dir,keypad,phone"]);
   assert.ok(isWmbaInput({ buttons: [{ id: "SOFT1" }, { id: "OK" }] }));
   assert.ok(!isWmbaInput(GBA_LAYOUT));
 });

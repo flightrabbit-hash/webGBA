@@ -427,10 +427,17 @@ export class Skin {
     const fit = this.fitOf(name);
     if (fit) {
       const tone = this.keyTone ? keyGroup(name) : null;
-      const palette = tone ? PX.recolorRoles(this.palette, keyTones(this.palette, this.keyTone)) : this.palette;
+      let palette = tone ? PX.recolorRoles(this.palette, keyTones(this.palette, this.keyTone)) : this.palette;
+      // 직접 배치에서 고른 색은 그 키의 면 역할(색 묶음 · OK · 나머지)에, 가로 · 세로 늘림은 타일 칸 수로(픽셀 그대로).
+      const hex = this.colorHex[name];
+      if (hex) palette = PX.recolorRoles(palette, { [tone ?? (fit.kind === "ok" ? "ab" : "sh")]: hex });
+      const st = this.stretch[name];
+      const cells = (base, mul) => (mul > 1 ? Math.max(base, Math.floor(base * mul + 1e-6)) : base);
+      const w = cells(fit.w, st?.x);
+      const h = cells(fit.h, st?.y);
       const jamo = this.jamo ?? { on: true, swap: false };
       const sub = jamo.on ? (KEY_JAMO[name] ?? "") : "";
-      this.paint(host, PX.renderGameButton("tile", { ...fit, label: keyLabel(name), sub, swap: jamo.swap, tone, state, scale, palette }));
+      this.paint(host, PX.renderGameButton("tile", { ...fit, w, h, label: keyLabel(name), sub, swap: jamo.swap, tone, state, scale, palette }));
       return;
     }
     const part = KEY_PARTS[name];

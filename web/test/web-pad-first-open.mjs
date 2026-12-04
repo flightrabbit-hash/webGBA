@@ -1,7 +1,7 @@
 // 직접 배치(패드 자율배치 에디터) — 게임 첫 실행 적용 시험(헤드리스, 로컬 서버 tools/test/mp-local.mjs 가 web/dist 를 내줌, 롬 없는 예제만).
 //   node web/test/web-pad-first-open.mjs [--dist <web/dist>] [--engine chromium|webkit] [--shots <캡처 폴더>]
 // 1) 게임 안에서 배치 저장 → 닫기 → 첫 열기·두 번째 열기·앱 다시 시작 후 첫 열기가 저장 직후 자리와 같음(.wgba GBA·.wmba 모바일, 세로·가로).
-// 2) 게임 없이(라이브러리) "키패드" 집합 배치 저장 → .wmba 첫 열기에 그 자리.
+// 2) 게임 없이(라이브러리) "키패드" 집합(= .wmba 피처폰 키패드, 레이아웃 키에 phone) 배치 저장 → .wmba 첫 열기에 그 자리.
 // 3) 게임을 연 뒤 resize 이벤트 없이 화면 상자(.app) 크기가 바뀜(아이폰 홈 화면 앱 — 파일 고르기 등을 닫은 직후) → 다음 프레임에
 //    배치를 다시 계산해 저장 비율 자리로(전에는 게임을 다시 열 때까지 옛 크기 px 에 남음) · 상자가 그대로면 다시 계산하지 않음.
 import fs from "node:fs";
@@ -177,7 +177,7 @@ async function libraryKeypadCheck(view) {
     const kp = want?.keypad;
     const wantKp = kp ? [fit(kp.x, box.kw, box.w), fit(kp.y, box.kh, box.h)] : null;
     const near = wantKp && got.pos.keypad && Math.abs(got.pos.keypad[0] - wantKp[0]) <= 0.01 && Math.abs(got.pos.keypad[1] - wantKp[1]) <= 0.01;
-    ok(`${key}: 게임 없이 "키패드" 집합 저장(${sig}) → .wmba 첫 열기에 그 자리`, sig === "dir,keypad" && got.free && got.sig === sig && near, JSON.stringify({ want: wantKp, got: got.pos.keypad }));
+    ok(`${key}: 게임 없이 "키패드" 집합 저장(${sig}) → .wmba 첫 열기에 그 자리`, sig === (view.width > view.height ? "dir,keypad,phone" : "keypad,phone") && got.free && got.sig === sig && near, JSON.stringify({ want: wantKp, got: got.pos.keypad }));
   } finally {
     await context.close();
   }

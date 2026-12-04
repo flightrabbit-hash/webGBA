@@ -235,6 +235,8 @@ export const RUMBLE_MAX_MS = 5000;
 
 // wmba 키 배치 버전(0.14.2 = 2, 새 피처폰 키패드). 옛 값이면 처음 wmba 를 열 때 한 번만 wmba 키 설정을 처음 값으로:
 // 게임별 키 · 패드 배치(prefs.gameKeys 중 wmba 버튼 id 가 든 것) · 터치 직접 배치(prefs.padLayout 중 keypad 가 든 signature). GBA 등 다른 게임 설정은 그대로.
+// 웹 0.14.3 피처폰 키패드 직접 배치(signature 에 phone — "keypad,phone" · "dir,keypad,phone")는 새 키패드로 만든 값이라 남긴다
+// (wmba 를 처음 열기 전에 "키패드" 집합으로 저장한 배치가 첫 열기에 지워지지 않게).
 export const WMBA_KEYS_VERSION = 2;
 const WMBA_BUTTON_IDS = new Set(["OK", "CLR", "SOFT1", "SOFT2", "STAR", "HASH", ...Array.from({ length: 10 }, (_, i) => `N${i}`)]);
 export const isWmbaInput = (input) => Boolean(input?.buttons?.some((b) => WMBA_BUTTON_IDS.has(b.id)));
@@ -252,7 +254,10 @@ export function wmbaKeysReset(prefs) {
   }
   const layout = prefs?.padLayout && typeof prefs.padLayout === "object" ? prefs.padLayout : null;
   if (layout) {
-    const keep = Object.entries(layout).filter(([sig]) => !sig.split(",").includes("keypad"));
+    const keep = Object.entries(layout).filter(([sig]) => {
+      const ids = sig.split(",");
+      return !ids.includes("keypad") || ids.includes("phone");
+    });
     removed += Object.keys(layout).length - keep.length;
     if (keep.length !== Object.keys(layout).length) patch.padLayout = Object.fromEntries(keep);
   }

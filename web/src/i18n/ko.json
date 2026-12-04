@@ -105,6 +105,7 @@
   "web.pad.ctl.keypad": "키패드",
   "web.pad.ctl.soft1": "소프트 L",
   "web.pad.ctl.soft2": "소프트 R",
+  "web.pad.ctl.clr": "CLR",
   "web.pad.ctl.screen": "게임 화면",
   "web.pad.ctl.named": "{name} ({label})",
   "web.padCombo": "A·B 함께 누르기",
