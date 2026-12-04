@@ -18,6 +18,8 @@ export const SNAP_TOL = 6;
 // (세로는 키패드 7줄 안 ". ▼ CLR" 칸이라 키패드에 묶임). 키패드 keys 의 UP·LEFT·RIGHT·DOWN = 세로 피처폰 키패드 안 방향 키.
 // pair = 세로 직접 배치에서 버튼 둘(L·R)을 한 조작부로 묶음(PAIR_ORIENT) — 테두리 하나, 끌면 함께(서로 간격 그대로), 크기·늘림·색은 둘에 같은 값.
 // 가로는 L·R 따로. 레이아웃 키(signature)는 L·R 그대로라 sig: false.
+// keypad: "portrait" = 세로 피처폰 키패드에서는 키패드에 붙는 키(소프트 L·R = 키패드 맨 윗줄 ". ▲ ." 양옆 칸) — 따로 옮기기·크기·색 없이
+// 키패드를 옮기거나 키우면 함께(CLR 이 세로에서 키패드에 묶이는 것과 같은 규칙). 가로 피처폰 · 옛 배치는 따로.
 export const CONTROLS = [
   { id: "dir", sel: "[data-dpad]", keys: ["dir"], colorDefault: "button" },
   { id: "a", sel: ".key--a", keys: ["A"], colorDefault: "accent" },
@@ -32,8 +34,8 @@ export const CONTROLS = [
   { id: "START", sel: ".key--start", keys: ["START"], colorDefault: "pill" },
   { id: "SELECT", sel: ".key--select", keys: ["SELECT"], colorDefault: "pill" },
   { id: "keypad", sel: ".keypad", keys: ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "STAR", "N0", "HASH", "CLEAR", "OK", "UP", "LEFT", "RIGHT", "DOWN"], colorDefault: "button" },
-  { id: "soft1", sel: ".key--soft1", keys: ["SOFT1"], colorDefault: "pill", sig: false },
-  { id: "soft2", sel: ".key--soft2", keys: ["SOFT2"], colorDefault: "pill", sig: false },
+  { id: "soft1", sel: ".key--soft1", keys: ["SOFT1"], colorDefault: "pill", sig: false, keypad: "portrait", cell: "N1" },
+  { id: "soft2", sel: ".key--soft2", keys: ["SOFT2"], colorDefault: "pill", sig: false, keypad: "portrait", cell: "N3" },
   { id: "clr", sel: '.keypad [data-key="CLEAR"]', keys: ["CLEAR"], colorDefault: "button", sig: false, phone: "landscape" },
   { id: "screen", sel: ".stage", keys: [], color: false },
 ];
@@ -61,14 +63,17 @@ export function layoutSignature(ids) {
 }
 
 // 한 방향 레코드 정리: { controls: { id:{x,y,scale,color} } }. 모르는 값은 버린다.
-function normalizeSide(raw) {
+// phone = 피처폰 키패드 레이아웃 키 — 세로 기록의 소프트 키는 버린다(키패드에 붙어 기본 자리, 예전에 따로 옮긴 값 포함).
+function normalizeSide(raw, phone = false) {
   const out = {};
   for (const orient of ["landscape", "portrait"]) {
     const side = raw?.[orient];
     if (!side || typeof side !== "object") continue;
     const controls = {};
+    const attached = phone && orient === "portrait";
     for (const c of CONTROLS) {
       if (c.pair && orient !== PAIR_ORIENT) continue;
+      if (attached && c.keypad === orient) continue;
       const rec = side.controls?.[c.id];
       if (!rec || typeof rec !== "object") continue;
       const clean = {};
@@ -84,7 +89,7 @@ function normalizeSide(raw) {
     // 예전 저장(소프트 키가 키패드에 묶여 키패드 크기·색을 함께 받던 때): 소프트 키 값이 없으면 키패드 크기·색을 물려받는다.
     // 자리는 비워 두어 기본 자리(키패드 위 양옆)에 놓인다 — 저장 당시 보이던 모습 그대로.
     const pad = controls.keypad;
-    if (pad && (pad.scale || pad.color)) {
+    if (pad && !attached && (pad.scale || pad.color)) {
       for (const id of SOFT_IDS) {
         if (controls[id]) continue;
         controls[id] = {};
@@ -103,7 +108,7 @@ export function normalizeLayout(raw) {
   if (!raw || typeof raw !== "object") return out;
   for (const [sig, side] of Object.entries(raw)) {
     if (!sig || typeof side !== "object") continue;
-    const norm = normalizeSide(side);
+    const norm = normalizeSide(side, sig.split(",").includes("phone"));
     if (Object.keys(norm).length) out[sig] = norm;
   }
   return out;
@@ -499,7 +504,13 @@ export class PadEditor {
   active(c) {
     if (c.pair) return this.pairOn();
     if (PAIR_OF[c.id]) return !this.pairOn();
+    if (c.keypad && this.softAttached()) return false;
     return c.phone !== "landscape" || (this.phone() && this.deps.landscape());
+  }
+
+  // 세로 피처폰 키패드: 소프트 키가 키패드에 붙음(따로 테두리 없음 — 키패드의 자리·배율·늘림·색을 함께).
+  softAttached() {
+    return this.phone() && !this.deps.landscape();
   }
 
   // L·R 묶음: 세로 방향 직접 배치(편집 중 포함)이고 L·R 이 둘 다 보일 때. "크게" · 기본 배치 · 가로는 따로(지금 그대로).
@@ -528,8 +539,12 @@ export class PadEditor {
   }
 
   // 배율 · 색 · 늘림을 거는 키. CLR 을 따로 다룰 때는 키패드에서 뺀다(키패드 크기 · 색이 CLR 에 번지지 않게).
+  // 소프트 키가 키패드에 붙으면(세로 피처폰) 키패드에 더한다 — 숫자 키와 같은 타일 칸이라 같은 배율 · 늘림이면 열 폭과 맞다.
   keysOf(c) {
-    return c.id === "keypad" && this.active(CONTROL_BY_ID.clr) ? c.keys.filter((k) => k !== "CLEAR") : c.keys;
+    if (c.id !== "keypad") return c.keys;
+    const keys = this.active(CONTROL_BY_ID.clr) ? c.keys.filter((k) => k !== "CLEAR") : [...c.keys];
+    if (this.softAttached()) for (const id of SOFT_IDS) keys.push(...CONTROL_BY_ID[id].keys);
+    return keys;
   }
 
   // 자리 · 테두리를 다룰 만큼 보이는지. 안 쓰는 키(data-off)는 숨지만, 피처폰 키패드의 소프트 키 · CLR 은 흐리게 보인다.
@@ -697,6 +712,7 @@ export class PadEditor {
       this.placeNode(node, cx, cy, size.w, size.h, rect);
       this.setHit(node, c.id, size);
     }
+    this.placeSoft(rect);
   }
 
   // 자유 배치의 .pad 는 화면 전체를 덮어 pointer-events:none 이라, 버튼 상자 밖 여백을 눌러도 pad 가 손가락을 받지 못했다.
@@ -1521,7 +1537,10 @@ export class PadEditor {
       const now = Math.hypot(this.pending.x - (rect.left + d.ax), this.pending.y - (rect.top + d.ay));
       this.scaleBy(d, now / r0, node, rect);
     }
-    if (d.id === "keypad") this.placeClr(rect);
+    if (d.id === "keypad") {
+      this.placeClr(rect);
+      this.placeSoft(rect);
+    }
     this.syncSelectedFrame();
   }
 
@@ -1534,6 +1553,27 @@ export class PadEditor {
     const size = this.sizeOf(node);
     const { cx, cy } = clampCenter(rec.x * rect.w, rec.y * rect.h, size.w, size.h, rect.w, rect.h);
     this.placeNode(node, cx, cy, size.w, size.h, rect);
+  }
+
+  // 세로 피처폰의 소프트 키는 키패드 맨 윗줄 양옆 칸(기본 격자 1/1 · 1/3 — 키패드 윗변, 1열 · 3열 왼쪽 = N1 · N3 왼쪽)에 놓는다.
+  // 키패드를 옮기거나 키우거나 늘이면(열 폭 · 간격이 바뀜) 다시 부른다.
+  placeSoft(rect) {
+    if (!this.softAttached()) return;
+    const pad = this.node(CONTROL_BY_ID.keypad);
+    if (!pad || pad.hidden) return;
+    const top = pad.getBoundingClientRect().top - rect.top;
+    for (const id of SOFT_IDS) {
+      const c = CONTROL_BY_ID[id];
+      const node = this.node(c);
+      const cell = pad.querySelector(`[data-key="${c.cell}"]`);
+      if (!node || node.hidden || !cell) continue;
+      node.style.position = "absolute";
+      const size = this.sizeOf(node);
+      if (size.w < 1 || size.h < 1) continue;
+      const left = cell.getBoundingClientRect().left - rect.left;
+      this.placeNode(node, left + size.w / 2, top + size.h / 2, size.w, size.h, rect);
+      this.setHit(node, id, size);
+    }
   }
 
   // 모서리 · 두 손가락 공용: 시작 크기 × ratio, 가운데 고정. 가로·세로를 따로 바꾼 조작부는 그 비율 그대로 함께(그림 배율 = 작은 쪽 0.75~2, 상자는 4 까지).

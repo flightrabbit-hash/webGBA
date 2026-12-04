@@ -1,9 +1,10 @@
 // 직접 배치(패드 자율배치 에디터) 조작부 시험(헤드리스, 로컬 서버 tools/test/mp-local.mjs 가 web/dist 를 내줌, 롬 없는 예제만).
 //   node web/test/web-pad-layout.mjs [--dist <web/dist>] [--engine chromium|webkit] [--only soft] [--shots <캡처 폴더>]
 // soft = .wmba 직접 배치 = 게임 화면과 같은 피처폰 키패드(0.14.3, 세로 = 스틱 없이 7줄 · 가로 = 스틱 칸 위 CLR):
-//        편집 시작 자리 = 게임 화면 자리 · 소프트 키(soft1·soft2) · 가로 CLR 은 키패드와 따로인 조작부(테두리·이름 따로 · 옮기기·크기 따로,
-//        키패드를 옮기거나 키워도 그대로) · 레이아웃 키 "keypad,phone"(세로) · "dir,keypad,phone"(가로) · 저장 → 다시 열기 그 자리 ·
-//        0.14.2 옛 저장("dir,keypad", 스틱 + 키패드)은 지우지 않고 쓰지 않음(피처폰 키패드 기본 배치).
+//        편집 시작 자리 = 게임 화면 자리 · 가로 소프트 키(soft1·soft2) · CLR 은 키패드와 따로인 조작부(테두리·이름 따로 · 옮기기·크기 따로,
+//        키패드를 옮기거나 키워도 그대로) · 세로 소프트 키는 키패드에 붙음(테두리 없음 · 키패드 맨 윗줄 1·3열 칸 · 키패드를 옮기거나 키우거나
+//        늘이면 함께 · 저장에 따로 없음 · 예전에 따로 옮긴 세로 저장은 붙은 기본 자리로) · 레이아웃 키 "keypad,phone"(세로) ·
+//        "dir,keypad,phone"(가로) · 저장 → 다시 열기 그 자리 · 0.14.2 옛 저장("dir,keypad", 스틱 + 키패드)은 지우지 않고 쓰지 않음.
 // stretch = 자유 비율(가로·세로 따로): 변 손잡이로 키패드를 화면 가로 100%(가로 화면은 상한 400%) · 세로를 바꿔도 가로 그대로 ·
 //        키는 칸 수로 늘어 픽셀 그대로(캔버스 css 크기 × dpr = 캔버스 픽셀, 배율 정수) · 크기 표시·"원래 비율" · 저장 → 다시 열기 같은 상자 ·
 //        누르는 자리(pad.measure)도 늘어난 키 · 방향 조작부 가로만 늘이기(그림 그대로·상자만, 가로 피처폰) · 화면은 변 손잡이 없음 ·
@@ -99,7 +100,7 @@ async function closeGame(page) {
 // 조작부 상자(.app 기준 px)·가운데 비율.
 const boxes = (page) => page.evaluate(() => {
   const app = document.getElementById("app").getBoundingClientRect();
-  const sel = { dir: "[data-dpad]", keypad: ".keypad", soft1: ".key--soft1", soft2: ".key--soft2", screen: ".stage", n1: '.keypad [data-key="N1"]', clr: '.keypad [data-key="CLEAR"]', up: '.keypad [data-key="UP"]' };
+  const sel = { dir: "[data-dpad]", keypad: ".keypad", soft1: ".key--soft1", soft2: ".key--soft2", screen: ".stage", n1: '.keypad [data-key="N1"]', n3: '.keypad [data-key="N3"]', clr: '.keypad [data-key="CLEAR"]', up: '.keypad [data-key="UP"]' };
   const out = {};
   for (const [id, s] of Object.entries(sel)) {
     const n = document.querySelector(s);
@@ -152,12 +153,36 @@ const sameBox = (a, b, tol = 1) => Boolean(a && b) && near(a.l, b.l, tol) && nea
 
 const shot = (page, name) => (SHOTS ? page.screenshot({ path: path.join(SHOTS, `${name}.png`) }) : null);
 
+// 세로 피처폰 소프트 키 붙음: 소프트 L·R = 키패드 윗변 · 1열 · 3열 왼쪽(N1 · N3), 숫자 키와 같은 폭.
+const softStuck = (b) => near(b.soft1.l, b.n1.l, 1) && near(b.soft2.l, b.n3.l, 1) && near(b.soft1.t, b.keypad.t, 1) && near(b.soft2.t, b.keypad.t, 1) && near(b.soft1.w, b.n1.w, 0.5) && near(b.soft2.w, b.n1.w, 0.5);
+const softAt = (b) => JSON.stringify({ soft1: b.soft1, soft2: b.soft2, n1: b.n1, n3: b.n3, keypad: b.keypad });
+
+// 예전 세로 저장(소프트 키를 따로 옮기고 키우고 색을 바꾼 기록): 키패드에 붙은 기본 자리로 — 따로 옮기지 않은 저장과 같은 상자, 배율 · 색 없음.
+async function softLegacyCheck() {
+  const view = { label: "세로", width: 390, height: 844 };
+  const key = `${ENGINE} 세로 예전 소프트 키 저장`;
+  const keypad = { x: 0.5, y: 0.72 };
+  const run = async (controls) => {
+    const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom", padLayout: { "keypad,phone": { portrait: { controls } } }, wmbaKeysVersion: 2 } });
+    try {
+      await openGame(page);
+      return { ...(await boxes(page)), look: await page.evaluate(() => ({ scale: window.webgba.skin.scaleMul.SOFT1 ?? null, color: window.webgba.skin.colorHex.SOFT1 ?? null, free: document.body.hasAttribute("data-pad-free") })) };
+    } finally {
+      await context.close();
+    }
+  };
+  const plain = await run({ keypad });
+  const got = await run({ keypad, soft1: { x: 0.12, y: 0.3, scale: 1.5, color: "accent" }, soft2: { x: 0.88, y: 0.3, scale: 1, sx: 2, sy: 1 } });
+  ok(`${key}: 따로 옮긴 소프트 L·R(자리 · 1.5배 · 색 · 가로 2배) → 키패드 맨 윗줄 1·3열 칸, 따로 옮기지 않은 저장과 같은 상자 · 배율 · 색 없음`, got.look.free && sameBox(got.soft1, plain.soft1) && sameBox(got.soft2, plain.soft2) && sameBox(got.keypad, plain.keypad) && softStuck(got) && got.look.scale === null && got.look.color === null, JSON.stringify({ got: JSON.parse(softAt(got)), plain: JSON.parse(softAt(plain)), look: got.look }));
+}
+
 async function softChecks(view) {
   const key = `${ENGINE} ${view.label}`;
   const landscape = view.width > view.height;
   const sigWant = phoneSig(view);
-  // 따로인 조작부: 소프트 키 둘(세로 = 키패드 맨 윗줄 양옆 · 가로 = OK 양옆) + 가로 CLR(스틱 칸 위).
-  const apart = landscape ? ["soft1", "soft2", "clr"] : ["soft1", "soft2"];
+  // 따로인 조작부: 가로 = 소프트 키 둘(OK 양옆) + CLR(스틱 칸 위). 세로는 소프트 키가 키패드 맨 윗줄 양옆 칸에 붙음(따로 없음).
+  const apart = landscape ? ["soft1", "soft2", "clr"] : [];
+  const stuck = softStuck;
   const { context, page } = await newPage({ ...view, prefs: { padPlacement: "custom" } });
   try {
     await openGame(page);
@@ -167,32 +192,44 @@ async function softChecks(view) {
     await page.waitForTimeout(150);
     const mode = await page.evaluate(() => ({ phone: document.body.hasAttribute("data-phonepad"), free: document.body.hasAttribute("data-pad-free") }));
     const start = await boxes(page);
-    const same = ["keypad", "n1", ...apart, ...(landscape ? ["dir"] : ["up"])];
+    const same = ["keypad", "n1", "soft1", "soft2", ...(landscape ? ["clr", "dir"] : ["up"])];
     ok(`${key}: 편집 = 게임 화면과 같은 피처폰 키패드(${landscape ? "스틱 칸 위 CLR · 스틱" : "스틱 없음 · 방향 키 키패드 안"}) — 자리·크기 그대로`, before && mode.phone && mode.free && same.every((id) => sameBox(start[id], plain[id])) && (landscape ? Boolean(start.dir) : !start.dir && !plain.dir), JSON.stringify({ mode, diff: same.filter((id) => !sameBox(start[id], plain[id])), dir: Boolean(start.dir) }));
     const frames = await page.evaluate(() => Object.fromEntries([...document.querySelectorAll(".padedit__sel")].map((n) => [n.dataset.ctl, n.dataset.label])));
     const sig = await page.evaluate(() => window.webgba.padEditor.sig);
-    ok(`${key}: 편집 — 소프트 키 둘${landscape ? "·CLR" : ""}이 따로 테두리 · 키패드 테두리와 별개 · 레이아웃 키 ${sigWant}`, frames.soft1 === "소프트 L" && frames.soft2 === "소프트 R" && frames.keypad === "키패드" && (landscape ? frames.clr === "CLR" && Boolean(frames.dir) : !frames.clr && !frames.dir) && sig === sigWant, JSON.stringify({ frames, sig }));
-    // 키패드를 키우고 옮김 → 따로인 키는 크기·자리 그대로(가로 CLR 은 키패드 안 노드라도 제자리)
+    ok(`${key}: 편집 — ${landscape ? "소프트 키 둘·CLR 이 따로 테두리 · 키패드 테두리와 별개" : "소프트 키는 키패드 테두리 안(따로 테두리 없음)"} · 레이아웃 키 ${sigWant}`, frames.keypad === "키패드" && (landscape ? frames.soft1 === "소프트 L" && frames.soft2 === "소프트 R" && frames.clr === "CLR" && Boolean(frames.dir) : !frames.soft1 && !frames.soft2 && !frames.clr && !frames.dir) && sig === sigWant, JSON.stringify({ frames, sig }));
+    if (!landscape) ok(`${key}: 세로 소프트 키 = 키패드 맨 윗줄 1·3열 칸(키패드 윗변 · N1·N3 왼쪽 · 숫자 키 폭)`, stuck(start), softAt(start));
+    // 키패드를 키우고 옮김 → 가로: 따로인 키는 크기·자리 그대로(CLR 은 키패드 안 노드라도 제자리) · 세로: 소프트 키가 함께
     await growBy(page, "keypad", 40);
     const grown = await boxes(page);
-    ok(`${key}: 키패드 크기를 키워도 ${apart.join("·")} 크기·자리 그대로(키패드 ${Math.round(start.keypad.w)}→${Math.round(grown.keypad.w)}px)`, grown.keypad.w > start.keypad.w + 4 && apart.every((id) => near(grown[id].w, start[id].w, 0.5) && near(grown[id].cx, start[id].cx) && near(grown[id].cy, start[id].cy)), JSON.stringify(Object.fromEntries(apart.map((id) => [id, [start[id], grown[id]]]))));
+    if (landscape) ok(`${key}: 키패드 크기를 키워도 ${apart.join("·")} 크기·자리 그대로(키패드 ${Math.round(start.keypad.w)}→${Math.round(grown.keypad.w)}px)`, grown.keypad.w > start.keypad.w + 4 && apart.every((id) => near(grown[id].w, start[id].w, 0.5) && near(grown[id].cx, start[id].cx) && near(grown[id].cy, start[id].cy)), JSON.stringify(Object.fromEntries(apart.map((id) => [id, [start[id], grown[id]]]))));
+    else ok(`${key}: 키패드를 키우면 소프트 키도 함께 커지고(${Math.round(start.soft1.w)}→${Math.round(grown.soft1.w)}px) 맨 윗줄 1·3열 칸 그대로`, grown.keypad.w > start.keypad.w + 4 && grown.soft1.w > start.soft1.w + 2 && stuck(grown), softAt(grown));
     await drag(page, "keypad", "move", landscape ? -40 : 0, landscape ? 30 : -60);
     const kpMoved = await boxes(page);
-    ok(`${key}: 키패드를 옮겨도 ${apart.join("·")} 자리 그대로`, (!near(kpMoved.keypad.cx, grown.keypad.cx, 0.02) || !near(kpMoved.keypad.cy, grown.keypad.cy, 0.02)) && apart.every((id) => near(kpMoved[id].cx, grown[id].cx) && near(kpMoved[id].cy, grown[id].cy)), JSON.stringify({ keypad: [grown.keypad, kpMoved.keypad], clr: kpMoved.clr }));
-    // 소프트 R 을 따로 옮기고 크게 → 키패드·소프트 L 그대로
-    await drag(page, "soft2", "move", landscape ? -120 : -90, landscape ? 40 : -60);
-    await page.evaluate(() => {
-      const ed = window.webgba.padEditor;
-      ed.select("soft2");
-      ed.bumpScale(1);
-      ed.bumpScale(1);
-    });
-    const moved = await boxes(page);
-    ok(`${key}: 소프트 R 만 끌어 옮기고 크기 키움 → 키패드·소프트 L 그대로`, moved.soft2.w > kpMoved.soft2.w + 2 && !near(moved.soft2.cx, kpMoved.soft2.cx, 0.03) && near(moved.keypad.cx, kpMoved.keypad.cx) && near(moved.keypad.w, kpMoved.keypad.w, 0.5) && near(moved.soft1.cx, kpMoved.soft1.cx), JSON.stringify({ soft2: [kpMoved.soft2, moved.soft2], keypad: moved.keypad.w }));
+    const kpShift = !near(kpMoved.keypad.cx, grown.keypad.cx, 0.02) || !near(kpMoved.keypad.cy, grown.keypad.cy, 0.02);
+    if (landscape) ok(`${key}: 키패드를 옮겨도 ${apart.join("·")} 자리 그대로`, kpShift && apart.every((id) => near(kpMoved[id].cx, grown[id].cx) && near(kpMoved[id].cy, grown[id].cy)), JSON.stringify({ keypad: [grown.keypad, kpMoved.keypad], clr: kpMoved.clr }));
+    else ok(`${key}: 키패드를 옮기면 소프트 키도 함께(키패드 ${Math.round(kpMoved.keypad.t - grown.keypad.t)}px · 소프트 ${Math.round(kpMoved.soft1.t - grown.soft1.t)}/${Math.round(kpMoved.soft2.t - grown.soft2.t)}px)`, kpShift && stuck(kpMoved) && near(kpMoved.soft1.t - grown.soft1.t, kpMoved.keypad.t - grown.keypad.t, 1), softAt(kpMoved));
+    let last = kpMoved;
     if (landscape) {
+      // 소프트 R 을 따로 옮기고 크게 → 키패드·소프트 L 그대로
+      await drag(page, "soft2", "move", -120, 40);
+      await page.evaluate(() => {
+        const ed = window.webgba.padEditor;
+        ed.select("soft2");
+        ed.bumpScale(1);
+        ed.bumpScale(1);
+      });
+      const moved = await boxes(page);
+      ok(`${key}: 소프트 R 만 끌어 옮기고 크기 키움 → 키패드·소프트 L 그대로`, moved.soft2.w > kpMoved.soft2.w + 2 && !near(moved.soft2.cx, kpMoved.soft2.cx, 0.03) && near(moved.keypad.cx, kpMoved.keypad.cx) && near(moved.keypad.w, kpMoved.keypad.w, 0.5) && near(moved.soft1.cx, kpMoved.soft1.cx), JSON.stringify({ soft2: [kpMoved.soft2, moved.soft2], keypad: moved.keypad.w }));
       await drag(page, "clr", "move", 30, 160);
       const clrMoved = await boxes(page);
       ok(`${key}: CLR 만 끌어 옮김 → 키패드·방향 그대로`, clrMoved.clr.t > moved.clr.t + 100 && near(clrMoved.keypad.cx, moved.keypad.cx) && near(clrMoved.dir.cx, moved.dir.cx) && near(clrMoved.dir.cy, moved.dir.cy), JSON.stringify({ clr: [moved.clr, clrMoved.clr] }));
+    } else {
+      // 가로로 늘이면(열 폭 · 간격이 바뀜) 소프트 키도 같은 칸 수로 늘고 1·3열 칸에
+      // (앞에서 키운 키패드가 화면보다 넓으면 가로 변 손잡이가 화면 폭으로 줄인다 — 어느 쪽이든 가로만 바뀜)
+      await stretchOut(page, "keypad", 40);
+      last = await boxes(page);
+      const kpRec = await page.evaluate(() => ({ ...window.webgba.padEditor.work.controls.keypad }));
+      ok(`${key}: 키패드를 가로만 바꾸면(${Math.round(kpMoved.keypad.w)}→${Math.round(last.keypad.w)}px, 열 폭 · 간격 바뀜) 소프트 키도 1·3열 칸 · 숫자 키 폭 그대로 따라감`, Number.isFinite(kpRec.sx) && Math.abs(last.keypad.w - kpMoved.keypad.w) > 8 && stuck(last), softAt(last));
     }
     await shot(page, `soft_edit_${ENGINE}_${view.label}`);
     await page.evaluate(() => window.webgba.padEditor.save());
@@ -202,12 +239,12 @@ async function softChecks(view) {
       const lay = JSON.parse(localStorage.getItem("webgba.prefs")).padLayout ?? {};
       return { keys: Object.keys(lay), ids: Object.keys(Object.values(lay)[0]?.[orient]?.controls ?? {}) };
     }, landscape ? "landscape" : "portrait");
-    ok(`${key}: 저장 키 = ${sigWant} 하나(소프트 키${landscape ? "·CLR" : ""}은 그 안에 따로 기록)`, stored.keys.length === 1 && stored.keys[0] === sigWant && apart.every((id) => stored.ids.includes(id)), JSON.stringify(stored));
+    ok(`${key}: 저장 키 = ${sigWant} 하나(${landscape ? "소프트 키·CLR 은 그 안에 따로 기록" : "소프트 키는 따로 기록 없음 — 키패드에 붙음"})`, stored.keys.length === 1 && stored.keys[0] === sigWant && (landscape ? apart.every((id) => stored.ids.includes(id)) : !stored.ids.includes("soft1") && !stored.ids.includes("soft2") && stored.ids.includes("keypad")), JSON.stringify(stored));
     await closeGame(page);
     await openGame(page);
     const again = await boxes(page);
     const kept = ["soft1", "soft2", "keypad", ...(landscape ? ["clr", "dir"] : [])];
-    ok(`${key}: 다시 열기 — 저장 자리·크기 그대로(${kept.join("·")}) · 피처폰 키패드`, (await page.evaluate(() => document.body.hasAttribute("data-phonepad"))) && kept.every((id) => near(again[id].cx, saved[id].cx) && near(again[id].cy, saved[id].cy) && near(again[id].w, saved[id].w, 0.5)), JSON.stringify({ saved: saved.soft2, again: again.soft2 }));
+    ok(`${key}: 다시 열기 — 저장 자리·크기 그대로(${kept.join("·")}) · 피처폰 키패드${landscape ? "" : " · 소프트 키 붙음"}`, (await page.evaluate(() => document.body.hasAttribute("data-phonepad"))) && kept.every((id) => near(again[id].cx, saved[id].cx) && near(again[id].cy, saved[id].cy) && near(again[id].w, saved[id].w, 0.5)) && (landscape || stuck(again)), JSON.stringify({ saved: saved.soft2, again: again.soft2, last: last.soft2 }));
     await shot(page, `soft_reopen_${ENGINE}_${view.label}`);
   } finally {
     await context.close();
@@ -420,7 +457,7 @@ async function stretchLegacyCheck(view) {
   }
 }
 
-// 캡처: 세로 화면 — 키패드 가로 100%(아래) · 소프트 키 둘을 키패드 위 양옆에 따로 · 화면은 작게 위로(세로 피처폰은 스틱 없음).
+// 캡처: 세로 화면 — 키패드 가로 100%(아래, 소프트 키 둘은 키패드 맨 윗줄 양옆 칸에 붙어 함께) · 화면은 작게 위로(세로 피처폰은 스틱 없음).
 async function stretchShots() {
   if (!SHOTS) return;
   const view = { label: "세로", width: 390, height: 844 };
@@ -431,20 +468,15 @@ async function stretchShots() {
     await page.waitForTimeout(150);
     await drag(page, "keypad", "resize-x", -400, 0);
     await drag(page, "keypad", "move", 0, 400);
-    const kp = await boxes(page);
-    await page.evaluate(({ top }) => {
+    await page.evaluate(() => {
       const ed = window.webgba.padEditor;
-      const app = document.getElementById("app").getBoundingClientRect();
       const c = ed.work.controls;
       c.screen.scale = 0.75;
       c.screen.x = 0.5;
       c.screen.y = 0.25;
-      c.soft1.x = 0.14;
-      c.soft2.x = 0.86;
-      c.soft1.y = c.soft2.y = (top - 30) / app.height;
       ed.applyModel(ed.work);
       ed.select("keypad");
-    }, { top: kp.keypad.t });
+    });
     await page.waitForTimeout(150);
     await page.screenshot({ path: path.join(SHOTS, `pad_stretch_keypad100_soft_edit_${ENGINE}.png`) });
     await page.evaluate(() => window.webgba.padEditor.save());
@@ -764,6 +796,7 @@ try {
       await softChecks(view);
       await legacyChecks(view);
     }
+    await softLegacyCheck();
   }
   if (ONLY.has("stretch")) {
     for (const view of VIEWS) {

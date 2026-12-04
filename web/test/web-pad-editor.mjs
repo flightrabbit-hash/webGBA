@@ -535,3 +535,44 @@ test("PadEditor L·R pair: on only in portrait custom/editing with both L·R sho
   assert.equal(ed.active(lr), false, "R not shown (wmba · keypad set) → no pair");
   assert.equal(ed.active(CONTROL_BY_ID.L), true);
 });
+
+test("portrait phone keypad: soft keys attach to the keypad — old portrait soft records dropped (back to the attached default), landscape/old layout keep them", () => {
+  assert.equal(CONTROL_BY_ID.soft1.keypad, "portrait");
+  assert.equal(CONTROL_BY_ID.soft2.keypad, "portrait");
+  assert.deepEqual([CONTROL_BY_ID.soft1.cell, CONTROL_BY_ID.soft2.cell], ["N1", "N3"], "top-row side cells = columns 1 · 3");
+  const moved = { x: 0.12, y: 0.31, scale: 1.5, color: "accent" };
+  const out = normalizeLayout({
+    "keypad,phone": { portrait: { controls: { keypad: { x: 0.5, y: 0.7, scale: 1.25, color: "rs" }, soft1: moved, soft2: { x: 0.9, y: 0.3 } } } },
+    "dir,keypad,phone": { landscape: { controls: { keypad: { x: 0.7, y: 0.6 }, soft1: moved } } },
+    "dir,keypad": { portrait: { controls: { keypad: { x: 0.7, y: 0.8 }, soft1: moved } } },
+  });
+  const p = out["keypad,phone"].portrait.controls;
+  assert.equal(p.soft1, undefined, "portrait phone: moved soft L dropped");
+  assert.equal(p.soft2, undefined, "portrait phone: moved soft R dropped");
+  assert.deepEqual(p.keypad, { x: 0.5, y: 0.7, scale: 1.25, color: "rs" }, "keypad record kept (no lending to soft keys)");
+  assert.deepEqual(out["dir,keypad,phone"].landscape.controls.soft1, moved, "landscape phone: soft keys stay apart");
+  assert.deepEqual(out["dir,keypad"].portrait.controls.soft1, moved, "old (non-phone) layout untouched");
+});
+
+test("PadEditor soft keys: attached in portrait phone (no own frame, keypad carries SOFT1·SOFT2 with CLR), apart in landscape phone · non-phone", () => {
+  const ed = new PadEditor();
+  let phone = true;
+  let land = false;
+  ed.init({ body: { hasAttribute: (n) => n === "data-phonepad" && phone }, landscape: () => land, prefs: () => ({ padPlacement: "custom" }), pad: () => ({ querySelector: () => null }), el: () => ({}) });
+  const dim = { hidden: false, hasAttribute: (n) => n === "data-off" };
+  assert.equal(ed.softAttached(), true);
+  assert.equal(ed.active(CONTROL_BY_ID.soft1), false);
+  assert.equal(ed.shown(CONTROL_BY_ID.soft2, dim), false, "no frame of its own");
+  const keys = ed.keysOf(CONTROL_BY_ID.keypad);
+  for (const k of ["SOFT1", "SOFT2", "CLEAR", "N1", "UP"]) assert.ok(keys.includes(k), k);
+  assert.ok(!CONTROL_BY_ID.keypad.keys.includes("SOFT1"), "static key list unchanged");
+  land = true;
+  assert.equal(ed.softAttached(), false);
+  assert.equal(ed.active(CONTROL_BY_ID.soft1), true, "landscape phone: soft keys apart");
+  assert.equal(ed.shown(CONTROL_BY_ID.soft1, dim), true);
+  assert.ok(!ed.keysOf(CONTROL_BY_ID.keypad).includes("SOFT1") && !ed.keysOf(CONTROL_BY_ID.keypad).includes("CLEAR"));
+  phone = false;
+  land = false;
+  assert.equal(ed.active(CONTROL_BY_ID.soft1), true, "old layout (no phone keypad): soft keys apart");
+  assert.ok(!ed.keysOf(CONTROL_BY_ID.keypad).includes("SOFT1"));
+});
