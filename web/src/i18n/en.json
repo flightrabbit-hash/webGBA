@@ -103,6 +103,7 @@
   "web.pad.ctl.rs": "RS button",
   "web.pad.ctl.L": "L",
   "web.pad.ctl.R": "R",
+  "web.pad.ctl.lr": "L · R",
   "web.pad.ctl.L3": "L3",
   "web.pad.ctl.START": "START",
   "web.pad.ctl.SELECT": "SELECT",
