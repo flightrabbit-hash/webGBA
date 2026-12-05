@@ -1220,6 +1220,22 @@ function safeInsets() {
   return { t: parseFloat(style.paddingTop) || 0, r: parseFloat(style.paddingRight) || 0, b: parseFloat(style.paddingBottom) || 0, l: parseFloat(style.paddingLeft) || 0 };
 }
 
+const FULL_GAP_MAX = 120;
+
+function fullHeight() {
+  const inner = window.innerHeight;
+  if (!standalone()) return inner;
+  const probe = state.fullProbe ?? (state.fullProbe = Object.assign(document.body.appendChild(document.createElement("div")), { style: "position:fixed;top:0;left:0;width:0;height:100vh;height:100lvh;visibility:hidden;pointer-events:none" }));
+  const full = probe.getBoundingClientRect().height;
+  return full > inner + 1 && full - inner <= FULL_GAP_MAX ? full : inner;
+}
+
+function syncAppHeight(height) {
+  const root = document.documentElement.style;
+  if (height > window.innerHeight) root.setProperty("--app-h", `${height}px`);
+  else root.removeProperty("--app-h");
+}
+
 function padMode() {
   const chosen = state.prefs.padSet === true || state.prefs.pad !== "on";
   return chosen && PAD_MODES.includes(state.prefs.pad) ? state.prefs.pad : coarse.matches ? "on" : "off";
@@ -1447,7 +1463,8 @@ function watchAppBox() {
 }
 
 function layout() {
-  const height = window.innerHeight;
+  const height = fullHeight();
+  syncAppHeight(height);
   const landscape = window.innerWidth > height;
   const mode = padMode();
   let padOn = mode !== "off" && !state.wapk && !padByGamepad();
@@ -6332,8 +6349,11 @@ function wire() {
   const viewport = window.visualViewport;
   const syncViewport = () => {
     const root = document.documentElement.style;
-    const height = viewport ? viewport.height : window.innerHeight;
-    const top = viewport ? Math.max(0, Math.min(viewport.offsetTop, window.innerHeight - height)) : 0;
+    const seen = viewport ? viewport.height : window.innerHeight;
+    const full = fullHeight();
+    const height = full > seen && full - seen <= FULL_GAP_MAX ? full : seen;
+    const top = viewport ? Math.max(0, Math.min(viewport.offsetTop, window.innerHeight - seen)) : 0;
+    syncAppHeight(full);
     root.setProperty("--vv-h", `${height}px`);
     root.setProperty("--vv-top", `${top}px`);
   };

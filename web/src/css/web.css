@@ -141,12 +141,6 @@ body {
   touch-action: manipulation;
 }
 
-@media (display-mode: standalone) {
-  html {
-    min-height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
-  }
-}
-
 body {
   -webkit-user-select: none;
   user-select: none;
@@ -194,6 +188,7 @@ button {
 .app {
   position: fixed;
   inset: 0;
+  height: var(--app-h, auto);
   display: grid;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--bg-sunken);

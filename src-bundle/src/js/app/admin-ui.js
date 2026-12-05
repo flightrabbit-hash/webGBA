@@ -9,9 +9,11 @@ import { t } from "../shell/i18n.js";
 const KNOWN = new Set(["wrong", "limit", "locked", "nokey", "key", "off", "store", "r2", "network", "again", "size"]);
 export const PAD_TEXTS = ".apad__label, .apad__state";
 const MOBILE_KEY = /^(wmba|wapk)\//;
-export const SEARCH = Object.freeze({ allNames: true, initials: true });
+export const SEARCH = Object.freeze({ allNames: true, initials: true, version: true });
 const CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
 const JAMO = /[ㄱ-ㅎ]/;
+const VERSION_QUERY = /^v?(\d+(?:\.\d+)*)\.?$/i;
+const plainText = (text) => String(text ?? "").normalize("NFKC").trim().toLowerCase();
 
 export const foldText = (text) =>
   String(text ?? "")
@@ -32,14 +34,18 @@ const initialsOf = (text) =>
 const textsOf = (value) => (value && typeof value === "object" ? Object.values(value) : [value]).filter((v) => typeof v === "string" && v);
 
 export function searchKey(name, game = {}) {
-  const parts = SEARCH.allNames ? [name, ...textsOf(game.names), ...textsOf(game.short), String(game.file ?? "").replace(/\.(wgba|wmba|wapk)$/i, "")] : [name];
+  const names = SEARCH.allNames ? [name, ...textsOf(game.names), ...textsOf(game.short)] : [name];
+  const parts = SEARCH.allNames ? [...names, String(game.file ?? "").replace(/\.(wgba|wmba|wapk)$/i, "")] : names;
   const hay = foldText(parts.join("\n"));
-  return { hay, initials: SEARCH.initials ? initialsOf(hay) : "" };
+  const version = SEARCH.version && game.version ? plainText(game.version).replace(/^v/, "").split(".") : null;
+  return { hay, initials: SEARCH.initials ? initialsOf(hay) : "", plain: version ? plainText(names.join("\n")) : "", version };
 }
 
 export function searchMatch(key, query) {
   const q = foldText(query);
   if (!q) return true;
+  const asked = SEARCH.version && key.version ? VERSION_QUERY.exec(plainText(query)) : null;
+  if (asked) return asked[1].split(".").every((part, i) => key.version[i] === part) || key.plain.includes(plainText(query));
   if (key.hay.includes(q)) return true;
   return SEARCH.initials && JAMO.test(q) && key.initials.includes(initialsOf(q));
 }
