@@ -86,6 +86,7 @@ node tools/run.cjs   # 전체 명령 목록
 | 위 저장소(`UPSTASH_*`/`KV_*`) | 입력 횟수 제한(IP당 시간당 5번 · 전체 실패 하루 30번) | 입력 확인 503(확인하지 않음) |
 
 - 비공개 버킷 CORS = 웹 버전 출처의 GET만. Windows 앱은 웹뷰 대신 Windows 내장 WinHTTP로 받으므로 CORS가 필요 없습니다.
+- 롬 가져오기 창(웹·Windows 앱 같음): 전체·에뮬·아케이드·모바일 분류 버튼과 검색 칸 — 한·영·일 이름·파일 이름·한글 초성, `1.0`·`v2.2.3`처럼 숫자와 점만 넣으면 버전 앞부분으로도 찾음(분류 안에서 거름).
 - 키 파일·`.wgba` 올리기: `node tools/wgba.mjs admin-key`(PowerShell, 6자리를 화면에 표시하지 않음) · `node tools/wgba.mjs upload [<발행 폴더|묶음>] --wgba <새.wgba>`(12.5).
 
 ---

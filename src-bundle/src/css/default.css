@@ -1343,6 +1343,26 @@ html.is-rail-collapsed .sidepanel {
   flex: 1 1 auto;
 }
 
+.dialog__body .apick__groups {
+  flex: none;
+  margin-top: 10px;
+}
+
+.dialog__body .seg.apick__groups .seg__btn {
+  height: 28px;
+  font-size: 12px;
+}
+
+.dialog__body .apick__search {
+  flex: none;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.dialog__body .apick__search + p.anote {
+  margin-top: 8px;
+}
+
 .zpick {
   display: flex;
   flex: 1 1 auto;

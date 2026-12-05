@@ -9,6 +9,46 @@ import { t } from "../shell/i18n.js";
 const KNOWN = new Set(["wrong", "limit", "locked", "nokey", "key", "off", "store", "r2", "network", "again", "size"]);
 export const PAD_TEXTS = ".apad__label, .apad__state";
 const MOBILE_KEY = /^(wmba|wapk)\//;
+export const SEARCH = Object.freeze({ allNames: true, initials: true, version: true });
+const CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+const JAMO = /[ㄱ-ㅎ]/;
+const VERSION_QUERY = /^v?(\d+(?:\.\d+)*)\.?$/i;
+const plainText = (text) => String(text ?? "").normalize("NFKC").trim().toLowerCase();
+
+export const foldText = (text) =>
+  String(text ?? "")
+    .normalize("NFC")
+    .replace(/[！-～]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .toLowerCase()
+    .replace(/[ァ-ヶ]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0x60))
+    .replace(/[\s\-_·・:'"!?.,()[\]]+/g, "");
+
+const initialsOf = (text) =>
+  [...text]
+    .map((c) => {
+      const k = c.charCodeAt(0) - 0xac00;
+      return k >= 0 && k < 11172 ? CHOSEONG[Math.floor(k / 588)] : c;
+    })
+    .join("");
+
+const textsOf = (value) => (value && typeof value === "object" ? Object.values(value) : [value]).filter((v) => typeof v === "string" && v);
+
+export function searchKey(name, game = {}) {
+  const names = SEARCH.allNames ? [name, ...textsOf(game.names), ...textsOf(game.short)] : [name];
+  const parts = SEARCH.allNames ? [...names, String(game.file ?? "").replace(/\.(wgba|wmba|wapk)$/i, "")] : names;
+  const hay = foldText(parts.join("\n"));
+  const version = SEARCH.version && game.version ? plainText(game.version).replace(/^v/, "").split(".") : null;
+  return { hay, initials: SEARCH.initials ? initialsOf(hay) : "", plain: version ? plainText(names.join("\n")) : "", version };
+}
+
+export function searchMatch(key, query) {
+  const q = foldText(query);
+  if (!q) return true;
+  const asked = SEARCH.version && key.version ? VERSION_QUERY.exec(plainText(query)) : null;
+  if (asked) return asked[1].split(".").every((part, i) => key.version[i] === part) || key.plain.includes(plainText(query));
+  if (key.hay.includes(q)) return true;
+  return SEARCH.initials && JAMO.test(q) && key.initials.includes(initialsOf(q));
+}
 
 const make = (tag, className, text) => {
   const node = document.createElement(tag);
@@ -354,24 +394,61 @@ export function createAdminFlow(d) {
     picker.node.classList.add("upick--fill");
     const empty = make("p", "anote", "");
     empty.hidden = true;
-    const filter = (id) => {
+    for (const item of items) item.search = searchKey(item.name, item.game);
+    let groupId = "all";
+    let query = "";
+    const filter = () => {
       let shown = 0;
       for (const li of picker.node.querySelectorAll(".upick__item")) {
         const item = items.find((x) => x.key === li.dataset.key);
-        li.hidden = Boolean(item) && id !== "all" && groupOf(item) !== id;
+        li.hidden = Boolean(item) && ((groupId !== "all" && groupOf(item) !== groupId) || !searchMatch(item.search, query));
         if (item) item.hidden = li.hidden;
         if (!li.hidden) shown += 1;
       }
+      const text = foldText(query) ? t("admin.search.none", { query: query.trim() }) : (groups?.emptyText ?? "");
+      if (empty.textContent !== text) empty.textContent = text;
       empty.hidden = shown > 0;
       picker.refresh();
       picker.center();
       d.centerDialog?.();
     };
-    const groups = d.groupBar ? d.groupBar(filter) : null;
-    if (groups) empty.textContent = groups.emptyText;
+    const groups = d.groupBar
+      ? d.groupBar((id) => {
+          groupId = id;
+          filter();
+        })
+      : null;
+    if (groups) groupId = groups.value;
+    const search = d.searchInput ? d.searchInput() : make("input", "");
+    search.classList.add("apick__search");
+    search.type = "search";
+    search.placeholder = t("admin.search.placeholder");
+    search.setAttribute("aria-label", t("admin.search.label"));
+    search.autocomplete = "off";
+    search.spellcheck = false;
+    search.enterKeyHint = "search";
+    search.dataset.action = "admin-search";
+    search.addEventListener("input", () => {
+      if (query === search.value) return;
+      query = search.value;
+      filter();
+    });
+    search.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && !event.isComposing) {
+        event.preventDefault();
+        search.blur();
+      }
+      if (event.key === "Escape" && search.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        search.value = "";
+        query = "";
+        filter();
+      }
+    });
     const view = d.dialog({
       title: t("admin.list.title", { count: items.length }),
-      body: [lead, ...(groups ? [groups.node, empty] : []), picker.node],
+      body: [lead, ...(groups ? [groups.node] : []), search, empty, picker.node],
       kind: "pick",
       actions: [
         { label: d.labels.close, value: false },
@@ -379,7 +456,7 @@ export function createAdminFlow(d) {
       ],
     });
     [close, go] = view.buttons;
-    if (groups) filter(groups.value);
+    filter();
     picker.refresh();
     picker.center();
     window.addEventListener("resize", picker.center);

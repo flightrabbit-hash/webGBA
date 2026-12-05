@@ -1,4 +1,4 @@
-import { buildGauge, checkGames, createVersionCache, FEED_INDEX, fetchChecked, GAUGE, newerVersion, planUpdate, prefetchFeeds, readOverrides, runSteps, UpdateError } from "../core/wgba-update.js";
+import { buildGauge, checkGames, createVersionCache, FEED_INDEX, fetchChecked, GAUGE, indexGroups, newerVersion, planUpdate, prefetchFeeds, readOverrides, runSteps, UpdateError } from "../core/wgba-update.js";
 import { applyInWorker, updateErrorText, updatePicker } from "./update-pick.js";
 import { runPatchJob } from "./patch-loader.js";
 import { readWgba, pickText } from "../core/wgba-read.js";
@@ -425,6 +425,7 @@ export function createExeUpdater(d) {
     patchIndex,
     feeds,
     versions,
+    groups: () => (navigator.onLine === false ? Promise.resolve(null) : indexGroups({ overrides: overrides(), cache: feeds })),
     get items() {
       return items;
     },

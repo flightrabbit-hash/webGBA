@@ -188,6 +188,7 @@ button {
 .app {
   position: fixed;
   inset: 0;
+  height: var(--app-h, auto);
   display: grid;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--bg-sunken);
@@ -1363,6 +1364,14 @@ body[data-layout="landscape"][data-tools="inline"] #btnPause {
   justify-content: center;
   padding: max(var(--gap-2), env(safe-area-inset-top)) max(var(--gap-2), env(safe-area-inset-right)) max(var(--gap-2), env(safe-area-inset-bottom)) max(var(--gap-2), env(safe-area-inset-left));
   background: rgba(0, 0, 0, 0.5);
+}
+
+.sheet.is-typing {
+  align-items: flex-start;
+}
+
+.sheet.is-typing .sheet__body {
+  padding-bottom: var(--vv-h, 100dvh);
 }
 
 .sheet__panel {
@@ -3218,6 +3227,14 @@ body[data-layout="landscape"] .lib__shelf {
 
 .dialog[data-kind="pick"] .dialog__body > p {
   flex: none;
+}
+
+.dialog__body .dialog__input.apick__search {
+  flex: none;
+  height: 36px;
+  margin: var(--px) var(--px) calc(var(--px) * 3);
+  width: calc(100% - var(--px) * 2);
+  font-size: 16px;
 }
 
 .zpick {

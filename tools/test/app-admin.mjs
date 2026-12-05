@@ -243,6 +243,22 @@ try {
   await ink("목록 글", "#dialog .upick__name, #dialog .upick__meta, #dialog .zpick__allLabel", listShot);
   const align = await ev(`[...document.querySelectorAll("#dialog .upick__item")].map((li) => { const box = li.getBoundingClientRect(); const pad = parseFloat(getComputedStyle(li).paddingTop); const row = { top: box.top + pad, height: box.height - pad * 2 - parseFloat(getComputedStyle(li).borderBottomWidth) }; const mid = (r) => r.top + r.height / 2; return Math.max(...[li.querySelector(".upick__check"), li.querySelector(".upick__text")].map((n) => Math.abs(mid(n.getBoundingClientRect()) - mid(row)))); })`);
   ok("목록 줄 안 상자 세로 가운데 차이 0px", align.every((d) => d < 0.5), align.map((d) => d.toFixed(1)).join(" "));
+  const shown = `({ rows: [...document.querySelectorAll("#dialog .upick__item")].filter((n) => !n.hidden).map((n) => n.querySelector(".upick__name").textContent), empty: [...document.querySelectorAll("#dialog p.anote")].filter((p) => !p.hidden).map((p) => p.textContent).join(" / ") })`;
+  const bar = await ev(`(() => { const g = document.querySelector("#dialog .apick__groups"); const s = document.querySelector("#dialog .apick__search"); return { groups: g ? [...g.querySelectorAll(".seg__btn")].map((b) => b.textContent.trim() + (b.getAttribute("aria-checked") === "true" ? "*" : "")).join("·") : null, search: s?.placeholder ?? null }; })()`);
+  ok("분류 버튼(전체 선택) · 검색 칸(이름 · 버전)", bar.groups === "전체*·에뮬·아케이드·모바일" && bar.search === "이름 · 버전으로 찾기", JSON.stringify(bar));
+  await click('#dialog .apick__groups [data-group="arcade"]');
+  const arcade = await ev(shown);
+  ok("아케이드 = 0개 · 빈 그룹 문구", arcade.rows.length === 0 && arcade.empty.includes("이 그룹에는 게임이 없습니다."), JSON.stringify(arcade));
+  await click('#dialog .apick__groups [data-group="all"]');
+  const search = (q) => ev(`(() => { const s = document.querySelector("#dialog .apick__search"); s.value = ${JSON.stringify(q)}; s.dispatchEvent(new Event("input", { bubbles: true })); return ${shown}; })()`);
+  const byInitial = await search("ㅇㅍ");
+  ok("검색 초성 ㅇㅍ → 알파", byInitial.rows.join() === "알파", JSON.stringify(byInitial));
+  const byVersion = await search("0.3");
+  ok("검색 버전 0.3 → ガンマ(0.3.1)", byVersion.rows.join() === "ガンマ", JSON.stringify(byVersion));
+  const none = await search("zzz");
+  ok("검색 결과 없음 문구", none.rows.length === 0 && none.empty.includes("'zzz'에 맞는 게임이 없습니다."), JSON.stringify(none));
+  const cleared = await search("");
+  ok("검색 지우면 두 개 다시", cleared.rows.length === 2, JSON.stringify(cleared));
 
   await click("#dialog .zpick__all");
   ok("모두 선택 → DOWNLOAD 켜짐", await clickAction("DOWNLOAD"));
