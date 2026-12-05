@@ -4,7 +4,8 @@
 //    GBA 저장의 L·R = 세로 묶음 레코드 하나(lr) · 가로 따로(L·R).
 // 2) 게임 없이(라이브러리) "키패드" 집합(= .wmba 피처폰 키패드, 레이아웃 키에 phone) 배치 저장 → .wmba 첫 열기에 그 자리.
 // 3) 게임을 연 뒤 resize 이벤트 없이 화면 상자(.app) 크기가 바뀜(아이폰 홈 화면 앱 — 파일 고르기 등을 닫은 직후) → 다음 프레임에
-//    배치를 다시 계산해 저장 비율 자리로(전에는 게임을 다시 열 때까지 옛 크기 px 에 남음) · 상자가 그대로면 다시 계산하지 않음.
+//    배치를 다시 계산해 저장 비율 자리로(전에는 게임을 다시 열 때까지 옛 크기 px 에 남음) · 상자가 그대로면 다시 계산하지 않음 ·
+//    게임 화면 · 키 크기는 innerHeight 가 아니라 그 상자에서 잼 = 줄어든 상자에서 새로 연 것과 같은 자리 · 크기(12-05).
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -102,12 +103,13 @@ const snap = (page) => page.evaluate(() => {
   }
   return { free: document.body.hasAttribute("data-pad-free"), sig: ed.currentSig(), pos };
 });
-const differ = (want, got) => {
+// size = false 면 자리 비율만(폭은 보지 않음).
+const differ = (want, got, size = true) => {
   const bad = [];
   for (const [id, p] of Object.entries(want.pos)) {
     const q = got.pos[id];
     if (!q) bad.push(`${id}:없음`);
-    else if (Math.max(Math.abs(p[0] - q[0]), Math.abs(p[1] - q[1])) > 0.01 || Math.abs(p[2] - q[2]) > 1) bad.push(`${id}:${p}→${q}`);
+    else if (Math.max(Math.abs(p[0] - q[0]), Math.abs(p[1] - q[1])) > 0.01 || (size && Math.abs(p[2] - q[2]) > 1)) bad.push(`${id}:${p}→${q}`);
   }
   for (const id of Object.keys(got.pos)) if (!want.pos[id]) bad.push(`${id}:더 있음`);
   return bad;
@@ -216,11 +218,16 @@ async function silentBoxCheck(view, game) {
     const after = await snap(page);
     const ran = await page.evaluate(() => window.__applies);
     await shot(page, `silent_box_${ENGINE}_${view.label}_${game}`);
-    ok(`${key}: 게임 연 뒤 resize 이벤트 없이 화면 상자 64px 줄어듦 → 다음 프레임에 다시 배치(저장 비율 자리 그대로, ${sig})`, applies === 0 && ran >= 1 && after.free && !differ(before, after).length, `${differ(before, after).join(" ")} · 다시 계산 ${ran}회`);
+    // 크기는 줄어든 상자에 맞춰 다시 잼(게임 화면과 키를 같은 상자 값으로 — 사용자 12-05 아이폰 홈 화면 앱 겹침), 자리 비율은 그대로.
+    ok(`${key}: 게임 연 뒤 resize 이벤트 없이 화면 상자 64px 줄어듦 → 다음 프레임에 다시 배치(저장 비율 자리 그대로, ${sig})`, applies === 0 && ran >= 1 && after.free && !differ(before, after, false).length, `${differ(before, after, false).join(" ")} · 다시 계산 ${ran}회`);
     await page.evaluate(() => (window.__applies = 0));
     await frames(page, 4);
     await page.waitForTimeout(150);
     ok(`${key}: 상자가 그대로면 다시 계산하지 않음(반복 0)`, (await page.evaluate(() => window.__applies)) === 0, String(await page.evaluate(() => window.__applies)));
+    await closeGame(page);
+    await openGame(page, game);
+    const fresh = await snap(page);
+    ok(`${key}: 다음 프레임 다시 배치 = 줄어든 상자에서 새로 연 자리 · 크기`, fresh.free && !differ(fresh, after).length, differ(fresh, after).join(" "));
     await page.evaluate(() => document.getElementById("app").style.removeProperty("bottom"));
     await frames(page, 4);
     await page.waitForTimeout(100);

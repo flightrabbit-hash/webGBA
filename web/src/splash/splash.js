@@ -256,22 +256,10 @@
   let pixels = null;
   let patterns = null;
 
-  const FULL_GAP_MAX = 120;
-  let fullProbe = null;
-  function fullHeight() {
-    const standalone = ["standalone", "fullscreen", "minimal-ui"].some((mode) => matchMedia(`(display-mode: ${mode})`).matches) || navigator.standalone === true;
-    if (!standalone) return innerHeight;
-    fullProbe ??= Object.assign(document.body.appendChild(document.createElement("div")), { style: "position:fixed;top:0;left:0;width:0;height:100vh;height:100lvh;visibility:hidden;pointer-events:none" });
-    const full = fullProbe.getBoundingClientRect().height;
-    return full > innerHeight + 1 && full - innerHeight <= FULL_GAP_MAX ? full : innerHeight;
-  }
-
   function fit() {
     const dpr = window.devicePixelRatio || 1;
-    const full = fullHeight();
-    splash.style.height = full > innerHeight ? `${full}px` : "";
     const vw = Math.round(innerWidth * dpr);
-    const vh = Math.round(full * dpr);
+    const vh = Math.round(innerHeight * dpr);
     const landscape = vw > vh;
     const s = Math.max(1, Math.round(BG_CSS * dpr));
     const u = cat.union;
