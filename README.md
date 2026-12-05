@@ -498,7 +498,7 @@ chunk `manifest`는 UTF-8 JSON 객체 한 개입니다(BOM 없음, 64KB 이하).
 | `Web_GetFlash()` · `Web_GetSaveSize()` · `Web_SetSaveSize(n)` · `Web_FlashClear()` · `Web_TakeFlashDirty()` | | 세이브 버퍼 주소 / 크기(없으면 128KB) / 불러온 크기 전달 / 삭제 / 게임의 세이브 기록 여부(1이면 호스트가 약 1초 후 저장) |
 | `Web_RomBuffer(size)` → i32 | | 롬을 배치할 주소(권장). 없으면 0x08000000에 배치(메모리 크기가 충분해야 함) |
 | `Web_Reset()` | | 재시작. 없으면 호스트가 인스턴스를 새로 생성 |
-| `Web_StateSize()` · `Web_StateSave(at)` · `Web_StateLoad(at)` · `Web_Alloc(n)` · `Web_Free(at)` · `Web_StateUsed()` | | 퀵슬롯(상태 저장). 앞의 다섯 개가 모두 있어야 활성화. `Web_StateUsed`가 있으면 사용한 길이만 보관(불러올 때 나머지를 0으로 채움) |
+| `Web_StateSize()` · `Web_StateSave(at)` · `Web_StateLoad(at)` · `Web_Alloc(n)` · `Web_Free(at)` · `Web_StateUsed()` | | 퀵슬롯(상태 저장). 앞의 다섯 개가 모두 있어야 활성화. `Web_StateUsed`가 있으면 사용한 길이만 보관(불러올 때 나머지를 0으로 채움). 불러온 뒤 세이브 버퍼(`Web_GetFlash`)가 바뀌었으면 호스트가 불러오기 전 내용으로 되돌려 둠 — 게임 안 세이브는 퀵슬롯으로 되돌아가지 않음(mGBA 기본과 같음, `Web_StateLoadedKind` 2 제외) |
 | `Web_Pointer(x, y, buttons, wheel)` · `Web_PointerWanted()` | | 마우스: 게임 픽셀 좌표(화면 밖이면 -1), `MouseEvent.buttons`, 휠 칸 수 / 1이면 현재 마우스 사용 중 |
 | `Web_RenderSkip()` | | 다음 `Web_RunFrame` 한 번은 화면을 그리지 않음(프레임 버퍼는 이전 그림 그대로, 게임 진행은 동일). 호스트는 한 번의 화면 갱신에 여러 프레임을 실행할 때 마지막 프레임 전까지 호출(빨리 감기 · GPU 그리기 게임 제외). 느린 기기의 따라잡기 비용 절감 |
 | `Web_AutoFireOff()` → i32 | | 1이면 지금 연사를 적용하지 않음 — 호스트가 누르고 있는 버튼을 누른 그대로 전달(메뉴·배틀처럼 연사가 방해되는 화면). 연사가 켜져 있고 연사 버튼을 누르고 있을 때 `Web_RunFrame` 전마다 조회. 없으면 항상 연사([5.2](#52-role-기본값)) |

@@ -1451,8 +1451,10 @@ export class Player {
     this.lastStateSize = bytes.length;
     if (!bytes.length) return null;
     if (this.host.script) return this.host.stateLoad(bytes);
+    const kept = this.host.saveData();
     const ok = this.host.stateLoad(bytes);
     if (ok) {
+      if (kept && this.host.stateLoadedKind !== 2 && !sameBytes(kept, this.host.saveData())) this.host.putSaveData(kept);
       this.audio?.node.port.postMessage("clear");
       if (!this.gpu) this.paint();
     }

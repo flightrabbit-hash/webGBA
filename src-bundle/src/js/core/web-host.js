@@ -394,6 +394,14 @@ class WebHost {
     return this.u8.slice(at, at + size);
   }
 
+  putSaveData(bytes) {
+    if (!this.ex.Web_GetFlash || !bytes?.length) return false;
+    const size = this.ex.Web_GetSaveSize ? this.ex.Web_GetSaveSize() >>> 0 : FLASH_SIZE;
+    const at = this.ex.Web_GetFlash() >>> 0;
+    this.u8.set(bytes.length > size ? bytes.subarray(0, size) : bytes, at);
+    return true;
+  }
+
   get canState() {
     return Boolean(this.ex.Web_StateSize && this.ex.Web_StateSave && this.ex.Web_StateLoad && this.ex.Web_Alloc);
   }
