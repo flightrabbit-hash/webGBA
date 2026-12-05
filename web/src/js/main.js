@@ -6610,17 +6610,30 @@ function wire() {
   window.addEventListener("resize", syncViewport);
 
   const typingField = (node) => node instanceof HTMLElement && (node.tagName === "TEXTAREA" || (node.tagName === "INPUT" && /^(text|search|number|tel|url|email|password)$/.test(node.type)));
-  el.sheet.addEventListener("focusin", (event) => {
-    if (!coarse.matches || !typingField(event.target)) return;
+  const typingInSheet = () => el.sheet.contains(document.activeElement) && typingField(document.activeElement);
+  const startTyping = (field) => {
+    if (!coarse.matches || !typingField(field) || field.disabled || field.readOnly) return false;
     el.sheet.classList.add("is-typing");
-    const row = event.target.closest(".field") ?? event.target;
+    const row = field.closest(".field") ?? field;
     if (el.sheetBody.contains(row)) el.sheetBody.scrollTop += row.getBoundingClientRect().top - el.sheetBody.getBoundingClientRect().top - 8;
-  });
-  el.sheet.addEventListener("focusout", (event) => {
-    if (!el.sheet.classList.contains("is-typing") || (el.sheet.contains(event.relatedTarget) && typingField(event.relatedTarget))) return;
+    return true;
+  };
+  const stopTyping = () => {
     el.sheet.classList.remove("is-typing");
     if (window.scrollY || document.documentElement.scrollTop) window.scrollTo(0, 0);
     syncViewport();
+  };
+  el.sheet.addEventListener("mousedown", (event) => {
+    const field = event.target;
+    if (field === document.activeElement || !startTyping(field)) return;
+    setTimeout(() => {
+      if (el.sheet.classList.contains("is-typing") && !typingInSheet()) stopTyping();
+    }, 0);
+  });
+  el.sheet.addEventListener("focusin", (event) => startTyping(event.target));
+  el.sheet.addEventListener("focusout", (event) => {
+    if (!el.sheet.classList.contains("is-typing") || (el.sheet.contains(event.relatedTarget) && typingField(event.relatedTarget))) return;
+    stopTyping();
   });
 
   let inkFrame = 0;
