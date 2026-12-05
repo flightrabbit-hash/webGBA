@@ -17,7 +17,7 @@ import * as store from "./store.js";
 import { DIR_MODES, DIRS, VirtualPad, hapticKind } from "./pad.js";
 import { PadEditor, PAD_PLACEMENTS, hasLayout, normalizeLayout } from "./pad-editor.js";
 import { guardBounce, needsBounceGuard } from "./bounce.js";
-import { extractRom, ZIP_MAX, zipEntries, zipFile, zipGames, zipReadAsync, ZipError } from "./core/zip.js";
+import { extractRom, ZIP_MAX, zipEntries, zipFile, zipGames, zipRead, zipReadAsync, ZipError } from "./core/zip.js";
 import { zipMake } from "./zip-make.js";
 import { openCountLoader, shownNames, whyText, zipPicker } from "./app/zip-pick.js";
 import { Skin } from "./skin.js";
@@ -123,6 +123,9 @@ const HOLD_SPEED = 4;
 const LICENSE_LINE = "webGBA — MIT License, © 2026 flightrabbit";
 const BLOG_URL = "https://flightrabbit.tistory.com";
 const SAVE_IMPORT_MAX = 0x100000;
+const SAVE_ALL_MAX = 0x2000000;
+const SAVE_INDEX = "webgba-saves.json";
+const SAVE_INDEX_FORMAT = "webgba-saves";
 const TOAST_MS = 3200;
 const NAME_MAX = 40;
 const IOS_FILE_ACCEPT = "application/octet-stream";
@@ -2673,7 +2676,8 @@ async function importGame(name, bytes, { replace = null, sha1 = "", file = name,
       const old = await oldFileOfGame(name, bytes, { sha1, file, type });
       if (old) return old;
     }
-    return { meta: await keepRom(name, bytes, { id: replace?.id ?? "", added: replace?.added ?? 0, sha1, file }), note: "", wgba: null };
+    const meta = await keepRom(name, bytes, { id: replace?.id ?? "", added: replace?.added ?? 0, sha1, file });
+    return { meta, note: await adoptHeld(meta), wgba: null };
   }
   const problem = supportProblem(wgba.manifest);
   if (problem) throw new Error(problemText(problem));
@@ -2742,7 +2746,7 @@ async function importGame(name, bytes, { replace = null, sha1 = "", file = name,
   }
   logLine("INFO", `.wgba ${info.gameId} ${info.version} 빌드 ${info.build.slice(0, 8)} 보관 → ${saved.record.key}${note ? ` (${note})` : ""}`);
   if (!groupTable.has(info.gameId)) updater.groups().then((table) => table && applyGroups(table));
-  return { meta: saved.record, note, wgba };
+  return { meta: saved.record, note: join(note, await adoptHeld(saved.record)), wgba };
 }
 
 function unzip(bytes, name) {
@@ -4609,7 +4613,7 @@ function downloadSave(fileName, bytes) {
 }
 
 function downloadSaveZip(fileName, files) {
-  if (!/\.zip$/i.test(fileName) || !files.every((file) => /\.sav$/i.test(file.name))) throw new Error("save only");
+  if (!/\.zip$/i.test(fileName) || !files.every((file) => /\.sav$/i.test(file.name) || file.name === SAVE_INDEX)) throw new Error("save only");
   saveToDisk(fileName, zipMake(files), "application/zip");
 }
 
@@ -4659,17 +4663,35 @@ function uniqueFileName(name, used) {
   return out;
 }
 
-async function exportAllSaves(saves) {
+const savStem = (file) => String(file).slice(String(file).lastIndexOf("/") + 1).replace(/\.sav$/i, "");
+const matchKey = (name) => zipSafeName(saveFile(String(name ?? "").trim())).replace(/\.sav$/i, "").trim().toLowerCase();
+const romKeys = (rom) => [rom.name, rom.file, displayName(rom), rom.gameId, rom.saveGroup].filter(Boolean).map(matchKey);
+const textList = (values) => [...new Set(values.filter((value) => typeof value === "string" && value.trim()))];
+
+async function exportAllSaves(saves, games = new Map(), held = []) {
   const used = new Set();
   const files = [];
+  const index = [];
   for (const save of saves) {
     const bytes = await currentSaveBytes(save.id);
-    if (bytes) files.push({ name: uniqueFileName(zipSafeName(saveFile(saveNameOf(save))), used), data: bytes, time: save.saved });
+    if (!bytes) continue;
+    const name = uniqueFileName(zipSafeName(saveFile(saveNameOf(save))), used);
+    const rom = games.get(save.id) ?? null;
+    files.push({ name, data: bytes, time: save.saved });
+    index.push({ file: name, id: save.id, fixed: ID_RE.test(save.id), name: rom ? displayName(rom) : savStem(name), names: textList([save.game, rom?.name, rom?.file, rom ? displayName(rom) : "", savStem(name)]), game: save.game || "", saved: save.saved || 0 });
+  }
+  for (const item of held) {
+    const bytes = await store.bytes(item.key).catch(() => null);
+    if (!bytes?.length) continue;
+    const name = uniqueFileName(zipSafeName(saveFile(item.name)), used);
+    files.push({ name, data: bytes, time: item.saved });
+    index.push({ file: name, id: item.id || "", fixed: false, name: item.name, names: textList([...(item.names ?? []), item.name]), game: item.game || "", saved: item.saved || 0, held: true });
   }
   if (!files.length) {
     toast(t("status.noSaveYet"), "warn");
     return;
   }
+  files.push({ name: SAVE_INDEX, data: new TextEncoder().encode(JSON.stringify({ format: SAVE_INDEX_FORMAT, version: 1, app: BUILD.version ?? "", made: Date.now(), saves: index }, null, 1)), time: Date.now() });
   const fileName = `webGBA-saves-${dayStamp()}.zip`;
   try {
     downloadSaveZip(fileName, files);
@@ -4678,6 +4700,224 @@ async function exportAllSaves(saves) {
     return;
   }
   toast(t("status.saveExported", { name: fileName }));
+}
+
+function zipTime(bytes, entry) {
+  const at = entry.local;
+  if (at + 14 > bytes.length) return 0;
+  const time = bytes[at + 10] | (bytes[at + 11] << 8);
+  const day = bytes[at + 12] | (bytes[at + 13] << 8);
+  if (!day) return 0;
+  return new Date(1980 + (day >> 9), ((day >> 5) & 15) - 1, day & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2).getTime();
+}
+
+const hiddenEntry = (name) => name.endsWith("/") || /(^|\/)__MACOSX\//.test(name) || savStem(name).startsWith("._");
+const failWhy = (error) => (error instanceof ZipError ? whyText(error) || t("web.saveImport.corrupt") : reason(error));
+
+async function readSaveFiles(files) {
+  const out = { entries: [], failed: [], bad: [], index: new Map(), zips: 0 };
+  const addIndex = (text, from) => {
+    try {
+      const data = JSON.parse(text);
+      if (data?.format !== SAVE_INDEX_FORMAT || !Array.isArray(data.saves)) throw new Error("format");
+      for (const info of data.saves) if (info && typeof info.file === "string") out.index.set(info.file.toLowerCase(), info);
+    } catch (error) {
+      logLine("WARN", `[세이브] ${from} 의 ${SAVE_INDEX} 를 읽지 못함(파일 이름으로 이음): ${reason(error)}`);
+    }
+  };
+  for (const file of files) {
+    const ext = extOf(file.name);
+    if (ext === "zip") {
+      let bytes = null;
+      let entries = null;
+      try {
+        if (file.size > ZIP_MAX) throw new ZipError("zipTooBig");
+        bytes = new Uint8Array(await file.arrayBuffer());
+        entries = zipEntries(bytes).filter((entry) => !hiddenEntry(entry.name));
+      } catch (error) {
+        logLine("WARN", `[세이브] ${file.name} 을 zip 으로 읽지 못함: ${reason(error)}`);
+        out.bad.push(file.name);
+        continue;
+      }
+      out.zips += 1;
+      const head = entries.find((entry) => savStem(entry.name).toLowerCase() === SAVE_INDEX);
+      if (head) {
+        try {
+          addIndex(new TextDecoder().decode(zipRead(bytes, head)), file.name);
+        } catch (error) {
+          logLine("WARN", `[세이브] ${file.name} 의 ${SAVE_INDEX} 를 풀지 못함: ${reason(error)}`);
+        }
+      }
+      for (const entry of entries.filter((item) => /\.sav$/i.test(item.name))) {
+        const name = entry.name.slice(entry.name.lastIndexOf("/") + 1);
+        try {
+          if (!entry.size || entry.size > SAVE_ALL_MAX) throw new Error(t("web.saveImport.size"));
+          out.entries.push({ file: name, bytes: zipRead(bytes, entry), time: zipTime(bytes, entry) });
+        } catch (error) {
+          out.failed.push({ name, why: failWhy(error) });
+        }
+      }
+    } else if (ext === "sav") {
+      try {
+        if (!file.size || file.size > SAVE_ALL_MAX) throw new Error(t("web.saveImport.size"));
+        out.entries.push({ file: file.name, bytes: new Uint8Array(await file.arrayBuffer()), time: file.lastModified || 0 });
+      } catch (error) {
+        out.failed.push({ name: file.name, why: reason(error) });
+      }
+    } else if (file.name.toLowerCase() === SAVE_INDEX) {
+      addIndex(await file.text().catch(() => ""), file.name);
+    } else {
+      out.bad.push(file.name);
+    }
+  }
+  for (const entry of out.entries) entry.info = out.index.get(entry.file.toLowerCase()) ?? null;
+  return out;
+}
+
+async function planSaveImport(entries) {
+  const roms = await store.list(store.KIND_ROM).catch(() => []);
+  const plans = new Map();
+  for (const entry of entries) {
+    const info = entry.info;
+    const stem = savStem(entry.file);
+    const names = textList([...(Array.isArray(info?.names) ? info.names : []), stem]);
+    const keys = new Set(names.map(matchKey));
+    const time = Number(info?.saved) || entry.time || 0;
+    let id = "";
+    let rom = null;
+    if (typeof info?.id === "string" && info.fixed && ID_RE.test(info.id)) {
+      id = info.id;
+      rom = roms.filter((item) => batteryIdOf(item) === id || saveIdOf(item) === id).sort(byOpened)[0] ?? null;
+    } else {
+      rom = (typeof info?.id === "string" && info.id ? roms.find((item) => item.id === info.id && !item.gameId) : null) ?? roms.filter((item) => romKeys(item).some((key) => keys.has(key))).sort(byOpened)[0] ?? null;
+      if (rom) id = batteryIdOf(rom);
+      else if (BUILTIN_SAVE_GROUPS.includes(matchKey(stem))) id = matchKey(stem);
+    }
+    const label = rom ? displayName(rom) : String((typeof info?.name === "string" && info.name) || stem);
+    const held = id ? "" : matchKey(stem);
+    const key = id ? store.saveKey(id) : store.heldKey(held);
+    const plan = { entry, id, held, key, label, names, time, game: rom?.name || (typeof info?.game === "string" && info.game) || stem, from: typeof info?.id === "string" ? info.id : "" };
+    const before = plans.get(key);
+    if (before && (before.time || 0) >= time) {
+      logLine("INFO", `[세이브] 같은 자리(${key}) 세이브가 둘 — ${before.entry.file} 를 두고 ${entry.file} 는 뺌`);
+      continue;
+    }
+    if (before) logLine("INFO", `[세이브] 같은 자리(${key}) 세이브가 둘 — ${entry.file} 를 두고 ${before.entry.file} 는 뺌`);
+    plans.set(key, plan);
+  }
+  const list = [...plans.values()];
+  for (const plan of list) {
+    const now = await store.meta(plan.key).catch(() => null);
+    plan.exists = Boolean(now);
+    plan.newer = Boolean(now && plan.time && (now.saved ?? 0) > plan.time + 2000);
+  }
+  return list;
+}
+
+function nameList(plans, max = 3) {
+  const names = plans.slice(0, max).map((plan) => plan.label);
+  const rest = plans.length - names.length;
+  return rest > 0 ? `${names.join(" · ")} ${t("web.saveImport.more", { count: rest })}` : names.join(" · ");
+}
+
+function askSaveImport(source, plans, unread) {
+  const over = plans.filter((plan) => plan.exists);
+  const waiting = plans.filter((plan) => !plan.id);
+  const body = [t("web.saveImport.text", { file: source, count: plans.length })];
+  if (waiting.length) body.push(t("web.saveImport.heldNote", { count: waiting.length }));
+  if (over.length) {
+    body.push(t("web.saveImport.overNote", { count: over.length, names: nameList(over) }));
+    const newer = over.filter((plan) => plan.newer);
+    if (newer.length) body.push(t("web.saveImport.newerNote", { names: nameList(newer) }));
+  }
+  if (plans.some((plan) => plan.id && isCurrentSave(plan.id))) body.push(t("web.saveImport.restart"));
+  if (unread) body.push(t("web.saveImport.skipNote", { count: unread }));
+  const actions = over.length
+    ? [
+        { label: t("web.btn.cancel"), value: null },
+        { label: t("web.saveImport.keep"), value: "keep", primary: true, id: "import-keep" },
+        { label: t("web.btn.overwrite"), value: "all", danger: true, id: "import-over" },
+      ]
+    : [
+        { label: t("web.btn.cancel"), value: null },
+        { label: t("web.saveImport.ok"), value: "all", primary: true, id: "import-ok" },
+      ];
+  return openDialog({ title: t("web.saveImport.title"), body, actions });
+}
+
+async function importAllSaves() {
+  const files = await pickFile({ multiple: true });
+  if (!files.length) return;
+  const source = files.length === 1 ? files[0].name : t("web.saveImport.files", { count: files.length });
+  const read = await readSaveFiles(files);
+  if (!read.entries.length) {
+    if (read.failed.length) toast(t("web.saveImport.failed", { count: read.failed.length, reason: read.failed[0].why }), "error");
+    else if (read.zips) toast(t("web.saveImport.empty", { name: source }), "warn");
+    else toast(t("web.saveImport.bad", { name: read.bad[0] ?? source }), "warn");
+    logLine("WARN", `[세이브] 전체 불러오기 ${source}: 넣을 세이브 없음(못 읽음 ${read.failed.length} · 세이브 아님 ${read.bad.length})`);
+    return;
+  }
+  const plans = await planSaveImport(read.entries);
+  const choice = await askSaveImport(source, plans, read.failed.length + read.bad.length);
+  if (!choice) return;
+  const writes = plans.filter((plan) => choice === "all" || !plan.exists);
+  const current = state.game && writes.some((plan) => plan.id && isCurrentSave(plan.id)) ? state.game : null;
+  if (current) await closeGame({ quiet: true });
+  await store.persist();
+  let placed = 0;
+  let held = 0;
+  const failed = [...read.failed, ...read.bad.map((name) => ({ name, why: t("web.saveImport.notSave") }))];
+  for (const plan of writes) {
+    try {
+      if (plan.id) {
+        await store.putSave(plan.id, plan.entry.bytes, plan.game, plan.time);
+        placed += 1;
+      } else {
+        await store.putHeld(plan.held, plan.entry.bytes, { label: plan.label, names: plan.names, id: plan.from, game: plan.game, saved: plan.time });
+        held += 1;
+      }
+    } catch (error) {
+      failed.push({ name: plan.entry.file, why: error?.name === "QuotaExceededError" ? t("web.quota") : reason(error) });
+    }
+  }
+  const kept = plans.length - writes.length;
+  logLine("INFO", `[세이브] 전체 불러오기 ${source}: 넣음 ${placed} · 게임 기다림 ${held} · 지금 것 둠 ${kept} · 실패 ${failed.length}${failed.length ? ` (${failed.map((item) => `${item.name}: ${item.why}`).join(" / ")})` : ""}`);
+  if (current) await openStored(current.key);
+  const parts = [placed ? t("web.saveImport.done", { count: placed }) : "", held ? t("web.saveImport.heldDone", { count: held }) : "", kept ? t("web.saveImport.keptDone", { count: kept }) : "", failed.length ? t("web.saveImport.failed", { count: failed.length, reason: failed[0].why }) : ""];
+  toast(join(...parts), failed.length ? (placed || held ? "warn" : "error") : "info");
+  renderSheet();
+}
+
+async function adoptHeld(meta) {
+  if (!meta || meta.transient) return "";
+  try {
+    const held = await store.list(store.KIND_HELD);
+    if (!held.length) return "";
+    const keys = new Set(romKeys(meta));
+    const hit = held.filter((item) => textList([item.name, ...(item.names ?? [])]).some((name) => keys.has(matchKey(name)))).sort((a, b) => (b.saved ?? 0) - (a.saved ?? 0))[0];
+    if (!hit) return "";
+    const id = batteryIdOf(meta);
+    if (await store.meta(store.saveKey(id))) {
+      logLine("INFO", `[세이브] 기다리던 세이브 ${hit.key} 는 그대로 둠(save:${id} 가 이미 있음)`);
+      return "";
+    }
+    await store.heldToSave(hit.key, id, meta.name);
+    logLine("INFO", `[세이브] 기다리던 세이브를 이음 ${hit.key} → save:${id}`);
+    return t("web.saveImport.adopted", { name: displayName(meta) });
+  } catch (error) {
+    logLine("WARN", `[세이브] 기다리던 세이브를 잇지 못함: ${reason(error)}`);
+    return "";
+  }
+}
+
+async function exportHeld(item) {
+  const bytes = await store.bytes(item.key).catch(() => null);
+  if (!bytes?.length) {
+    toast(t("status.noSaveYet"), "warn");
+    return;
+  }
+  downloadSave(saveFile(item.name), bytes);
+  toast(t("status.saveExported", { name: saveFile(item.name) }));
 }
 
 function savedGames(roms) {
@@ -4735,6 +4975,7 @@ async function renderSaves() {
     failed = true;
   }
   const roms = failed ? [] : await store.list(store.KIND_ROM).catch(() => []);
+  const held = failed ? [] : (await store.list(store.KIND_HELD).catch(() => [])).sort((a, b) => (b.saved ?? 0) - (a.saved ?? 0));
   const games = savedGames(roms);
   if (state.sheet !== "saves") return;
   groupSaves = new Set([...BUILTIN_SAVE_GROUPS, ...roms.map((rom) => rom.saveGroup).filter(Boolean)]);
@@ -4794,16 +5035,38 @@ async function renderSaves() {
       }),
     );
   }
-  const total = saves.reduce((sum, save) => sum + (save.size ?? 0), 0);
+  const waiting = only ? [] : held;
+  const heldList = make("ul", "list");
+  heldList.dataset.kind = store.KIND_HELD;
+  for (const entry of waiting) {
+    const file = saveFile(entry.name);
+    heldList.append(
+      item({
+        key: entry.key,
+        name: file,
+        title: file,
+        meta: join(fmtSize(entry.size), fmtTime(entry.saved), t("web.save.waitingNote")),
+        actions: [
+          button({ kind: "tool", icon: "download", title: t("web.save.download"), action: "export", onClick: () => exportHeld(entry) }),
+          button({ kind: "tool", icon: "trash", title: t("web.delete"), action: "delete", onClick: () => deleteSave(entry, entry.name) }),
+        ],
+      }),
+    );
+  }
+  const total = [...saves, ...waiting].reduce((sum, save) => sum + (save.size ?? 0), 0);
   const line = await storageLine();
   if (state.sheet !== "saves") return;
   const zipRow = make("div", "start__actions");
-  zipRow.append(button({ label: t("web.save.zip"), icon: "download", action: "export-all", disabled: !saves.length, onClick: () => exportAllSaves(saves) }));
+  zipRow.append(
+    button({ label: t("web.save.zip"), icon: "download", action: "export-all", disabled: !saves.length && !waiting.length, onClick: () => exportAllSaves(saves, games, waiting) }),
+    button({ label: t("web.save.importAll"), icon: "upload", action: "import-all", disabled: failed, onClick: () => importAllSaves() }),
+  );
   children.push(
     group(t("web.save.files"), saves.length ? list : make("p", "empty", failed ? t("web.noStore") : t("web.save.empty")), only ? null : zipRow),
-    group("", make("p", "note", join(t("web.save.usage", { count: saves.length, size: fmtSize(total) }), line)), make("p", "note note--warn", t("web.storageNote"))),
+    waiting.length ? group(t("web.save.waiting"), heldList) : null,
+    group("", make("p", "note", join(t("web.save.usage", { count: saves.length + waiting.length, size: fmtSize(total) }), line)), make("p", "note note--warn", t("web.storageNote"))),
   );
-  el.sheetBody.replaceChildren(...children);
+  el.sheetBody.replaceChildren(...children.filter(Boolean));
 }
 
 // ── 퀵슬롯(빠른 저장·불러오기) ──
