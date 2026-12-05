@@ -7,6 +7,7 @@ export const KIND_ROM = "rom";
 export const KIND_SAVE = "save";
 export const KIND_STATE = "state";
 export const KIND_CART = "cart";
+export const KIND_HELD = "held";
 
 // rom:<보관 id> 는 게임 파일. save·state 는 "세이브 id" 로 묶는다 — 설명서가 있는 .wgba 는 게임 id(설명서 id, 버전이 바뀌어도 같음),
 // 그 밖(.gba·.wasm·옛 .wgba)은 보관 id. cart:<보관 id>:<label|front|spine> 은 롬팩 그림(라이브러리가 씀).
@@ -14,6 +15,7 @@ export const romKey = (id) => `${KIND_ROM}:${id}`;
 export const saveKey = (id) => `${KIND_SAVE}:${id}`;
 export const stateKey = (id, slot) => `${KIND_STATE}:${id}:${slot}`;
 export const cartKey = (id, part) => `${KIND_CART}:${id}:${part}`;
+export const heldKey = (name) => `${KIND_HELD}:${name}`;
 const stateRange = (id) => IDBKeyRange.bound(`${KIND_STATE}:${id}:`, `${KIND_STATE}:${id}:￿`);
 const cartRange = (id) => IDBKeyRange.bound(`${KIND_CART}:${id}:`, `${KIND_CART}:${id}:￿`);
 
@@ -187,11 +189,36 @@ export function removeCarts(id) {
   });
 }
 
-export function putSave(id, data, game = "") {
-  return put({ key: saveKey(id), kind: KIND_SAVE, id, game, saved: Date.now() }, data);
+export function putSave(id, data, game = "", saved = 0) {
+  return put({ key: saveKey(id), kind: KIND_SAVE, id, game, saved: saved || Date.now() }, data);
 }
 
 export const saveBytes = (id) => bytes(saveKey(id));
+
+export function putHeld(name, data, { label = name, names = [], id = "", game = "", saved = 0 } = {}) {
+  return put({ key: heldKey(name), kind: KIND_HELD, name: label, names, id, game, saved: saved || Date.now() }, data);
+}
+
+export function heldToSave(key, id, game = "") {
+  return run([META, DATA], "readwrite", (tx, done) => {
+    const meta = tx.objectStore(META);
+    const blobs = tx.objectStore(DATA);
+    const head = meta.get(key);
+    head.onsuccess = () => {
+      if (!head.result) return;
+      const body = blobs.get(key);
+      body.onsuccess = () => {
+        if (!body.result?.data) return;
+        const record = { key: saveKey(id), kind: KIND_SAVE, id, game: game || head.result.game || head.result.name, saved: head.result.saved || Date.now(), size: body.result.data.byteLength };
+        meta.put(record);
+        blobs.put({ key: record.key, kind: KIND_SAVE, data: body.result.data });
+        meta.delete(key);
+        blobs.delete(key);
+        done(record);
+      };
+    };
+  });
+}
 
 // 퀵슬롯(상태 저장): 게임 id 마다 칸 1~9. 목록 기록에 저장 순간 화면(PNG 바이트)을 함께 둔다.
 export function putState(id, slot, data, { game = "", thumb = null, auto = false, version = "" } = {}) {

@@ -172,7 +172,7 @@ await session("A", async (t) => {
   await download.saveAs(zipPath);
   const zipBytes = new Uint8Array(fs.readFileSync(zipPath));
   const files = Object.fromEntries(zipEntries(zipBytes).map((entry) => [entry.name, Array.from(zipRead(zipBytes, entry))]));
-  ok("⑤ 모두 zip: 묶음 = com.flightrabbit.rapid.sav(exe 표준 이름과 같음) · 바이트 같음", n32(files[`${GROUP}.sav`]) === 3 && Object.keys(files).length === 2, Object.keys(files).join(", "));
+  ok("⑤ 모두 zip: 묶음 = com.flightrabbit.rapid.sav(exe 표준 이름과 같음) · 바이트 같음 · 목차 webgba-saves.json", n32(files[`${GROUP}.sav`]) === 3 && Object.keys(files).filter((name) => name.endsWith(".sav")).length === 2 && Boolean(files["webgba-saves.json"]), Object.keys(files).join(", "));
 
   // ⑤ .sav 불러오기(아케이드 실행 중 → 묶음 칸으로)
   await t.open(ARC);
