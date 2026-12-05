@@ -10,13 +10,13 @@ import { createExeUpdater } from "../app/update-exe.js";
 import { applyInWorker } from "../app/update-pick.js";
 import { createPatchPicker } from "../app/patch-pick.js";
 import { addSkip, installOffer, matchPatches, offersFor, patchList, readSkip, romSha1s } from "../core/patch-offer.js";
-import { indexMemory, UpdateError } from "../core/wgba-update.js";
+import { groupEntry, indexMemory, UpdateError } from "../core/wgba-update.js";
 import { createAppUpdater } from "../app/update-app.js";
 import { ADMIN_APP_API, adminClient, readRecord } from "../core/admin.js";
 import { createAdminFlow } from "../app/admin-ui.js";
 import { AUTO_FIRE_LEVEL, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_DEFAULT, DPAD_MODES, dpadFor, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, isWmbaInput, layoutKeys, macroBook, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts, WMBA_KEYS_VERSION, wmbaKeysReset } from "../app/player.js";
 import { GB_SCREEN, kindKey, romType, systemKind } from "../core/rom-kind.js";
-import { androidOf, resolveInput, sha256Hex } from "../core/wgba-format.js";
+import { androidOf, GAME_GROUPS, resolveInput, sha256Hex } from "../core/wgba-format.js";
 import { defaultNick, NetWindow, noticeLevel, noticeText, purposeName } from "../app/net-window.js";
 import { BoardPanel, centerBoardInk, centerBoardNodes } from "../app/board-panel.js";
 import { errorText, Journal } from "../app/journal.js";
@@ -2933,6 +2933,35 @@ function adminHint() {
   return t("cfg.admin.on", { date: `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` });
 }
 
+const adminGroups = new Map();
+const adminGroup = () => (GAME_GROUPS.includes(state.prefs.adminGroup) ? state.prefs.adminGroup : "all");
+
+function adminGroupBar(value, onPick) {
+  const bar = document.createElement("div");
+  bar.className = "seg apick__groups";
+  bar.setAttribute("role", "radiogroup");
+  bar.setAttribute("aria-label", t("admin.group.label"));
+  const nodes = ["all", ...GAME_GROUPS].map((id) => {
+    const node = document.createElement("button");
+    node.type = "button";
+    node.className = "seg__btn";
+    node.textContent = t(`admin.group.${id}`);
+    node.title = t("admin.group.show", { group: node.textContent });
+    node.dataset.group = id;
+    node.dataset.action = "group";
+    node.setAttribute("role", "radio");
+    node.setAttribute("aria-checked", String(id === value));
+    node.addEventListener("click", () => {
+      if (node.getAttribute("aria-checked") === "true") return;
+      for (const other of nodes) other.setAttribute("aria-checked", String(other === node));
+      onPick(id);
+    });
+    return node;
+  });
+  bar.append(...nodes);
+  return bar;
+}
+
 const admin = createAdminFlow({
   get client() {
     return adminClient({ base: adminBase() });
@@ -2949,6 +2978,26 @@ const admin = createAdminFlow({
     return t("admin.list.textExe");
   },
   allText: (count) => t("admin.emptyAllExe", { count }),
+  groupsReady: () =>
+    updater
+      .groups()
+      .then((table) => {
+        for (const [id, item] of Object.entries(table ?? {})) {
+          const entry = groupEntry(item);
+          if (entry) adminGroups.set(id, entry.group);
+        }
+      })
+      .catch(() => {}),
+  groupOf: (id) => adminGroups.get(id) ?? "",
+  groupBar: (onPick) => ({
+    node: adminGroupBar(adminGroup(), (id) => {
+      savePrefs({ adminGroup: id });
+      onPick(id);
+    }),
+    value: adminGroup(),
+    emptyText: t("admin.group.empty"),
+  }),
+  searchInput: () => Object.assign(document.createElement("input"), { className: "cfg__input" }),
   icon,
   notify: (text, level = "info") => status(text, level),
   changed: () => syncControls(),

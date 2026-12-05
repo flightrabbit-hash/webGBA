@@ -6332,13 +6332,29 @@ function wire() {
   const viewport = window.visualViewport;
   const syncViewport = () => {
     const root = document.documentElement.style;
-    root.setProperty("--vv-h", `${viewport ? viewport.height : window.innerHeight}px`);
-    root.setProperty("--vv-top", `${viewport ? viewport.offsetTop : 0}px`);
+    const height = viewport ? viewport.height : window.innerHeight;
+    const top = viewport ? Math.max(0, Math.min(viewport.offsetTop, window.innerHeight - height)) : 0;
+    root.setProperty("--vv-h", `${height}px`);
+    root.setProperty("--vv-top", `${top}px`);
   };
   syncViewport();
   viewport?.addEventListener("resize", syncViewport);
   viewport?.addEventListener("scroll", syncViewport);
   window.addEventListener("resize", syncViewport);
+
+  const typingField = (node) => node instanceof HTMLElement && (node.tagName === "TEXTAREA" || (node.tagName === "INPUT" && /^(text|search|number|tel|url|email|password)$/.test(node.type)));
+  el.sheet.addEventListener("focusin", (event) => {
+    if (!coarse.matches || !typingField(event.target)) return;
+    el.sheet.classList.add("is-typing");
+    const row = event.target.closest(".field") ?? event.target;
+    if (el.sheetBody.contains(row)) el.sheetBody.scrollTop += row.getBoundingClientRect().top - el.sheetBody.getBoundingClientRect().top - 8;
+  });
+  el.sheet.addEventListener("focusout", (event) => {
+    if (!el.sheet.classList.contains("is-typing") || (el.sheet.contains(event.relatedTarget) && typingField(event.relatedTarget))) return;
+    el.sheet.classList.remove("is-typing");
+    if (window.scrollY || document.documentElement.scrollTop) window.scrollTo(0, 0);
+    syncViewport();
+  });
 
   let inkFrame = 0;
   const libraryOwn = (record) => {
@@ -6607,6 +6623,7 @@ const admin = createAdminFlow({
     savePrefs({ adminGroup: id });
     onPick(id);
   }), value: adminGroup(), emptyText: t("web.lib.groupEmpty") }),
+  searchInput: () => make("input", "dialog__input"),
   icon: (name) => iconNode(name),
   notify: (text, level = "info") => toast(text, level),
   changed: () => {
