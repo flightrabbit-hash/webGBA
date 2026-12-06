@@ -122,13 +122,18 @@
   };
   window.webgbaSplash = api;
 
+  const root = document.documentElement;
+  const fillBand = navigator.standalone === true;
+
   function close() {
     if (api.closedAt) return;
     api.closedAt = performance.now();
     splash.remove();
+    delete root.dataset.splashFill;
     finish();
   }
 
+  if (fillBand) root.dataset.splashFill = "";
   splash.dataset.variant = plan.variant || "wait";
   splash.hidden = false;
   document.getElementById("boot")?.remove();
@@ -259,7 +264,7 @@
   function fit() {
     const dpr = window.devicePixelRatio || 1;
     const vw = Math.round(innerWidth * dpr);
-    const vh = Math.round(innerHeight * dpr);
+    const vh = Math.round(((fillBand && splash.getBoundingClientRect().height) || innerHeight) * dpr);
     const landscape = vw > vh;
     const s = Math.max(1, Math.round(BG_CSS * dpr));
     const u = cat.union;
