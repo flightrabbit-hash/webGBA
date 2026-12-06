@@ -97,6 +97,16 @@
   -webkit-user-select: none;
 }
 
+html[data-splash-fill] {
+  min-height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
+}
+
+html[data-splash-fill] .splash {
+  position: absolute;
+  bottom: auto;
+  height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
+}
+
 .splash[data-variant="meadow"] {
   background: linear-gradient(var(--sp-meadow-sky-flat) 40%, var(--sp-meadow-ground-near) 40%);
 }
