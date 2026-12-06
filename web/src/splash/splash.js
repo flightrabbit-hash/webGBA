@@ -124,16 +124,52 @@
 
   const root = document.documentElement;
   const fillBand = navigator.standalone === true;
+  const SETTLE_MS = 1000;
+  let probe = null;
+  let pinH = 0;
+  let pinW = 0;
+
+  function unpin() {
+    probe?.remove();
+    probe = null;
+    pinW = 0;
+    delete root.dataset.splashPin;
+    root.style.removeProperty("--splash-app-h");
+  }
+
+  function unfill() {
+    delete root.dataset.splashFill;
+    if (!probe) return;
+    const end = performance.now() + SETTLE_MS;
+    const settle = () => {
+      if (!probe) return;
+      probe.classList.toggle("splash-probe--next");
+      if (probe.getBoundingClientRect().height > pinH + 0.5 && innerWidth === pinW && performance.now() < end) requestAnimationFrame(settle);
+      else unpin();
+    };
+    settle();
+  }
 
   function close() {
     if (api.closedAt) return;
     api.closedAt = performance.now();
     splash.remove();
-    delete root.dataset.splashFill;
+    unfill();
     finish();
   }
 
-  if (fillBand) root.dataset.splashFill = "";
+  if (fillBand) {
+    probe = document.createElement("div");
+    probe.className = "splash-probe";
+    root.append(probe);
+    pinH = probe.getBoundingClientRect().height;
+    pinW = innerWidth;
+    if (pinH > 0) {
+      root.style.setProperty("--splash-app-h", `${pinH}px`);
+      root.dataset.splashPin = "";
+      root.dataset.splashFill = "";
+    } else unpin();
+  }
   splash.dataset.variant = plan.variant || "wait";
   splash.hidden = false;
   document.getElementById("boot")?.remove();
@@ -262,6 +298,10 @@
   let patterns = null;
 
   function fit() {
+    if (pinW && innerWidth !== pinW) {
+      delete root.dataset.splashFill;
+      unpin();
+    }
     const dpr = window.devicePixelRatio || 1;
     const vw = Math.round(innerWidth * dpr);
     const vh = Math.round(((fillBand && splash.getBoundingClientRect().height) || innerHeight) * dpr);
