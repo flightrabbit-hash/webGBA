@@ -107,6 +107,25 @@ html[data-splash-fill] .splash {
   height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
 }
 
+html[data-splash-pin] .app {
+  bottom: auto;
+  height: var(--splash-app-h);
+}
+
+.splash-probe {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.splash-probe--next {
+  width: 1px;
+}
+
 .splash[data-variant="meadow"] {
   background: linear-gradient(var(--sp-meadow-sky-flat) 40%, var(--sp-meadow-ground-near) 40%);
 }
