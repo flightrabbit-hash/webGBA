@@ -107,6 +107,22 @@ html[data-splash-fill] .splash {
   height: min(100lvh, calc(100% + env(safe-area-inset-top, 0px)));
 }
 
+html[data-splash-under] {
+  background: var(--sp-wait-fill);
+}
+
+html[data-splash-under="meadow"] {
+  background: var(--sp-meadow-ground-near);
+}
+
+html[data-splash-under="sunset"] {
+  background: var(--sp-sunset-ground-near);
+}
+
+html[data-splash-under="home"] {
+  background: var(--sp-home-fill);
+}
+
 html[data-splash-pin] .app {
   bottom: auto;
   height: var(--splash-app-h);

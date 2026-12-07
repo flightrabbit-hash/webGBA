@@ -154,6 +154,7 @@
     if (api.closedAt) return;
     api.closedAt = performance.now();
     splash.remove();
+    delete root.dataset.splashUnder;
     unfill();
     finish();
   }
@@ -796,7 +797,10 @@
     stat.gap = Math.max(stat.gap, gap);
     stat.held += Math.max(0, gap - STEP_MAX_MS);
     const t = (stat.clock += Math.min(gap, STEP_MAX_MS));
-    if (fadeAt < 0 && api.readyAt && (t >= MIN_MS || now - api.startAt >= LONG_MS)) fadeAt = t;
+    if (fadeAt < 0 && api.readyAt && (t >= MIN_MS || now - api.startAt >= LONG_MS)) {
+      fadeAt = t;
+      delete root.dataset.splashUnder;
+    }
     const tick = Math.floor(t / TICK_MS);
     if (fadeAt >= 0) {
       const step = Math.floor((t - fadeAt) / FADE_STEP_MS) + 1;
