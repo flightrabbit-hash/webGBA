@@ -688,9 +688,10 @@ async function pairPortraitChecks() {
       const pad = window.webgba.pad;
       pad.invalidate();
       const m = pad.measure();
+      // 이 배치는 스틱 · A 그림이 L · R 가운데 위에 그려진다(겹친 곳은 보이는 맨 위가 받음) — 버튼 위쪽 가장자리 안(다른 그림 없음)을 누른다.
       const at = (name) => {
         const k = m.keys.find((x) => x.name === name);
-        return k ? pad.hit(k.cx, k.cy, "keys", null) : null;
+        return k ? pad.hit(k.cx, k.box.top + Math.min(8, k.box.height / 4), "keys", null) : null;
       };
       return { L: at("L"), R: at("R") };
     });

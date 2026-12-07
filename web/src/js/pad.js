@@ -125,6 +125,28 @@ export function contactBoth(zone, keys, x, y, c) {
   return !keys.some(({ name, box }) => !COMBO_KEYS.includes(name) && contactCovers(c, Math.max(box.left, Math.min(x, box.right)) - x, Math.max(box.top, Math.min(y, box.bottom)) - y, 0));
 }
 
+function readInk(node) {
+  const canvas = node.querySelector("canvas");
+  if (!canvas?.width || !canvas.height) return null;
+  const box = canvas.getBoundingClientRect();
+  if (box.width < 1 || box.height < 1) return null;
+  try {
+    const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    return { data, w: canvas.width, h: canvas.height, left: box.left, top: box.top, sx: canvas.width / box.width, sy: canvas.height / box.height };
+  } catch {
+    return null;
+  }
+}
+
+function inkAt(item, x, y) {
+  if (item.ink === undefined) item.ink = readInk(item.node);
+  const ink = item.ink;
+  if (!ink) return true;
+  const px = Math.floor((x - ink.left) * ink.sx);
+  const py = Math.floor((y - ink.top) * ink.sy);
+  return px >= 0 && py >= 0 && px < ink.w && py < ink.h && ink.data[(py * ink.w + px) * 4 + 3] > 0;
+}
+
 export class VirtualPad {
   constructor({ root, onChange, onVisual, onStick, diagonal = () => false, combo = () => false, vibrate = () => "", vibrateDir = () => "" }) {
     this.root = root;
@@ -158,6 +180,7 @@ export class VirtualPad {
     for (const type of ["touchstart", "touchmove", "touchend", "touchcancel"]) root.addEventListener(type, this.onTouch, { passive: false });
     for (const type of ["gesturestart", "gesturechange", "gestureend"]) root.addEventListener(type, (event) => event.preventDefault(), { passive: false });
     root.addEventListener("contextmenu", (event) => event.preventDefault());
+    for (const node of root.querySelectorAll("[data-key], [data-dpad]")) node.addEventListener("click", () => {});
     window.addEventListener("blur", () => this.releaseAll());
   }
 
@@ -170,7 +193,8 @@ export class VirtualPad {
 
   ownerAt(x, y, contact = null) {
     const stickBusy = [...this.pointers.values(), ...this.touches.values()].some((entry) => entry.owner === "stick");
-    const onKey = this.keyAt(x, y, true).length > 0 || this.inCombo(x, y, contact);
+    const top = this.topAt(x, y);
+    const onKey = top ? Boolean(top.key) : this.keyAt(x, y, true).length > 0 || this.inCombo(x, y, contact);
     return this.mode === "stick" && !stickBusy && !onKey && this.inDir(x, y) ? "stick" : "keys";
   }
 
@@ -244,16 +268,18 @@ export class VirtualPad {
 
   measure() {
     const rects = { keys: [], dir: null };
-    for (const node of this.root.querySelectorAll("[data-key]")) {
+    const nodes = [...this.root.querySelectorAll("[data-key], [data-dpad]")];
+    for (const [z, node] of nodes.entries()) {
+      if (!node.dataset.key) continue;
       const box = node.getBoundingClientRect();
       if (box.width < 1 || box.height < 1) continue;
       const margin = keyMargin(box.width, box.height);
-      rects.keys.push({ name: node.dataset.key, box, margin, cx: box.left + box.width / 2, cy: box.top + box.height / 2 });
+      rects.keys.push({ name: node.dataset.key, node, z, box, margin, cx: box.left + box.width / 2, cy: box.top + box.height / 2 });
     }
     const dir = this.root.querySelector("[data-dpad]");
     if (dir) {
       const box = dir.getBoundingClientRect();
-      if (box.width >= 1) rects.dir = { cx: box.left + box.width / 2, cy: box.top + box.height / 2, r: Math.min(box.width, box.height) / 2 };
+      if (box.width >= 1) rects.dir = { node: dir, z: nodes.indexOf(dir), box, cx: box.left + box.width / 2, cy: box.top + box.height / 2, r: Math.min(box.width, box.height) / 2 };
     }
     rects.combo = comboZone(COMBO_KEYS.map((name) => rects.keys.find((key) => key.name === name)));
     this.rects = rects;
@@ -315,9 +341,24 @@ export class VirtualPad {
     return best ? [best] : [];
   }
 
+  topAt(x, y) {
+    const rects = this.rects ?? this.measure();
+    const inBox = ({ box }) => x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+    const over = rects.keys.filter(inBox);
+    if (rects.dir && inBox(rects.dir)) over.push(rects.dir);
+    if (over.length < 2) return undefined;
+    over.sort((a, b) => b.z - a.z);
+    const top = over.find((item) => inkAt(item, x, y));
+    if (!top) return null;
+    return top === rects.dir ? { dir: true } : { key: top.name };
+  }
+
   hit(x, y, owner, contact = null) {
     if (owner === "stick") return this.stick(x, y);
     if (this.inCombo(x, y, contact)) return COMBO_KEYS;
+    const top = this.topAt(x, y);
+    if (top?.key) return [top.key];
+    if (top?.dir) return this.mode === "dpad" ? this.dpadDirs(x, y) : [];
     const exact = this.keyAt(x, y, true);
     if (exact.length) return exact;
     if (this.mode === "dpad" && this.inDir(x, y)) return this.dpadDirs(x, y);
