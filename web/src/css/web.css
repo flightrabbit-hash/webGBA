@@ -5553,6 +5553,13 @@ body[data-pad-free] .bar__side,
 body[data-pad-free] .bar__group--right {
   position: relative;
   z-index: 6;
+  pointer-events: none;
+}
+
+body[data-pad-free] .bar__side > .tool,
+body[data-pad-free] .bar__group--right > .tool,
+body[data-pad-free] .bar__group--quick > .tool {
+  pointer-events: auto;
 }
 
 /* 편집 오버레이: 세로 flex — 막대(상단) · 카드(선택했을 때만, 기본 하단 / --top 이면 막대 바로 아래). */
