@@ -142,7 +142,7 @@ export async function romPayload(rom, options = {}) {
 }
 
 export async function packWgba(wasm, rom, options = {}) {
-  return concat([wasm, customSection(ROM_SECTION, await romPayload(rom, { max: MAX_ROM, ...options }))]);
+  return concat([wasm, customSection(ROM_SECTION, await romPayload(rom, { max: MAX_ROM_PAYLOAD, ...options }))]);
 }
 
 export function readPatch(bytes) {
