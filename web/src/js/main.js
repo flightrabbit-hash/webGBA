@@ -1,6 +1,6 @@
 import { context } from "./bridge.js";
 import { bootHost, inspectModule, readEmbeddedRom, readRomPayload } from "./core/web-host.js";
-import { compileCode, gameInfo, pickText, problemText, readWgba, screenOf, supportProblem, wgbaErrorText } from "./core/wgba-read.js";
+import { afterIdle, checkContentLater, compileCode, gameInfo, pickText, problemText, readWgba, screenOf, supportProblem, wgbaErrorText } from "./core/wgba-read.js";
 import { bootScript } from "./core/script-host.js";
 import { androidOf, ID_RE, MOBILE_ROLES, nameOrder, resolveInput, romHeader, sha256Hex, updateAction, wasmSections } from "./core/wgba-format.js";
 import { KEYPAD_GAP, SIZES as PX_SIZES } from "./pixel-ui.js";
@@ -2569,7 +2569,7 @@ async function applyGroups(table) {
 async function inspectWgba(bytes) {
   if (!isWasmBytes(bytes)) return null;
   try {
-    return await readWgba(bytes);
+    return await readWgba(bytes, { verifyContent: false });
   } catch (error) {
     logLine("WARN", `.wgba 목차·설명서를 읽지 못했습니다: ${reason(error)}`);
     throw new Error(wgbaErrorText(error));
@@ -2672,7 +2672,9 @@ async function oldFileOfGame(name, bytes, { sha1, file, type }) {
   }
 }
 
-async function importGame(name, bytes, { replace = null, sha1 = "", file = name, keepName = true, named = false } = {}) {
+// parallel = 열기(openBytes): 보관함 저장을 기다리지 않고 { …, saving } 으로 돌려줌 — saving = 저장 · 뒷정리 · 기다리던 세이브 잇기까지 끝나면
+// 덧붙일 알림 글(실패면 "" · meta.transient). openWasm 이 세이브를 읽기 전에 기다린다. 옛 세이브 옮기기(moveFrom)는 지금처럼 먼저 끝냄.
+async function importGame(name, bytes, { replace = null, sha1 = "", file = name, keepName = true, named = false, parallel = false } = {}) {
   const type = typeOf(file);
   const wgba = type === "wgba" || type === "wasm" ? await inspectWgba(bytes) : null;
   if (!wgba) {
@@ -2716,7 +2718,34 @@ async function importGame(name, bytes, { replace = null, sha1 = "", file = name,
   const meta = { ...info, id: target?.id || store.newId(), name: keepName && target?.name ? target.name : name, named: keepName ? Boolean(target?.named) : named, file, type, sha1, added: target?.added ?? 0, ...groupFields(info.gameId, target?.gameId === info.gameId ? target : null, info) };
   const carts = Object.entries(wgba.images).map(([part, image]) => ({ part, bytes: image.bytes, format: image.format, width: image.width, height: image.height }));
   let saved = null;
+  const afterStore = async () => {
+    cartArt.forgetImages(saved.record.id);
+    if (replace && replace.id !== saved.record.id) {
+      await store.remove(replace.key).catch(() => {});
+      await store.removeCarts(replace.id).catch(() => {});
+      await store.removeStates(saveIdOf(replace)).catch(() => {});
+    }
+    logLine("INFO", `.wgba ${info.gameId} ${info.version} 빌드 ${info.build.slice(0, 8)} 보관 → ${saved.record.key}${note ? ` (${note})` : ""}`);
+    if (!groupTable.has(info.gameId)) updater.groups().then((table) => table && applyGroups(table));
+    return adoptHeld(saved.record);
+  };
   await store.persist();
+  if (parallel && !moveFrom) {
+    const record = { ...meta, key: store.romKey(meta.id), kind: store.KIND_ROM, size: bytes.length };
+    const saving = store.putGame(meta, bytes, { carts }).then(
+      (done) => {
+        saved = done;
+        Object.assign(record, done.record);
+        return afterStore();
+      },
+      (error) => {
+        storeFailed(error);
+        record.transient = true;
+        return "";
+      },
+    );
+    return { meta: record, note, wgba, saving };
+  }
   try {
     saved = await store.putGame(meta, bytes, { carts, moveFrom });
   } catch (error) {
@@ -2742,15 +2771,7 @@ async function importGame(name, bytes, { replace = null, sha1 = "", file = name,
     const what = moved.save && moved.states ? "web.wgba.migrated" : moved.save ? "web.wgba.migratedSave" : "web.wgba.migratedStates";
     if (moved.save || moved.states) note = t(what, { name: shown, version: info.version });
   }
-  cartArt.forgetImages(saved.record.id);
-  if (replace && replace.id !== saved.record.id) {
-    await store.remove(replace.key).catch(() => {});
-    await store.removeCarts(replace.id).catch(() => {});
-    await store.removeStates(saveIdOf(replace)).catch(() => {});
-  }
-  logLine("INFO", `.wgba ${info.gameId} ${info.version} 빌드 ${info.build.slice(0, 8)} 보관 → ${saved.record.key}${note ? ` (${note})` : ""}`);
-  if (!groupTable.has(info.gameId)) updater.groups().then((table) => table && applyGroups(table));
-  return { meta: saved.record, note: join(note, await adoptHeld(saved.record)), wgba };
+  return { meta: saved.record, note: join(note, await afterStore()), wgba };
 }
 
 function unzip(bytes, name) {
@@ -2969,13 +2990,17 @@ async function webRomFor(meta) {
 }
 
 // wgba: 보관할 때 이미 읽은 목차 결과(없으면 여기서 읽음). 목차가 있으면 code 조각만 컴파일(롬은 엔진 메모리 밖), 롬은 rom 조각에서.
-async function openWasm(meta, bytes, wgba) {
+// saving: importGame(parallel) 의 보관함 저장 — 컴파일 · 롬 풀기와 나란히 돌고, 세이브를 읽기 전에 기다린다.
+async function openWasm(meta, bytes, wgba, saving = null) {
   if (!isWasmBytes(bytes)) throw new Error(t("status.notWasm", { name: meta.name }));
   if (wgba === undefined) wgba = await inspectWgba(bytes);
   useSaveGroup(meta, wgba);
   const problem = wgba ? supportProblem(wgba.manifest) : null;
   if (problem) throw new Error(problemText(problem));
-  if (wgba?.manifest.runtime === "script") return openScript(meta, wgba);
+  if (wgba?.manifest.runtime === "script") {
+    if (saving) await saving;
+    return openScript(meta, wgba);
+  }
   let module;
   try {
     module = await (wgba ? compileCode(wgba.code) : WebAssembly.compile(bytes));
@@ -2987,7 +3012,8 @@ async function openWasm(meta, bytes, wgba) {
     const why = report.unknown.length ? t("status.unknownImports", { list: `${report.unknown.slice(0, 3).join(", ")}${report.unknown.length > 3 ? " …" : ""}` }) : "";
     throw new Error(wgba ? t("wgba.badImports", { why }) : t("web.needsGlue", { why }));
   }
-  const embedded = wgba ? (wgba.romPayload ? await readRomPayload(wgba.romPayload) : null) : await readEmbeddedRom(module);
+  const embedded = wgba ? (wgba.romPayload ? await readRomPayload(wgba.romPayload, { verified: true }) : null) : await readEmbeddedRom(module);
+  if (saving) await saving;
   // 롬 없는 ① 게임(설명서 rom.required: false)
   const romless = Boolean(wgba) && !embedded && wgba.manifest.rom?.required === false;
   const rom = embedded ? { bytes: embedded.rom } : romless ? { bytes: null } : await webRomFor(meta);
@@ -2998,7 +3024,27 @@ async function openWasm(meta, bytes, wgba) {
   const save = await readGameSave(meta);
   const { host } = await bootHost({ module, rom: rom.bytes, save, log: hostLog, screen: wgba ? screenOf(wgba.manifest) : null });
   await startHosted(host, meta, wgba ? resolveInput(wgba.manifest) : null, { manifest: wgba?.manifest ?? null, build: wgba ? wgba.build : report.canNet ? await sha256Hex(bytes) : "" });
+  if (wgba?.contentUnchecked) laterContentCheck(meta, wgba);
   return meta.name;
+}
+
+// 켜기에서 건너뛴 푼 code SHA-256 을 게임이 돈 뒤 한가할 때 확인. 틀리면 손상 알림 · 실제 code 의 빌드 id(보관함 · 지금 게임 · 멀티 exact 키)로 바꿈.
+function laterContentCheck(meta, wgba) {
+  const key = store.romKey(meta.id);
+  const game = state.game;
+  afterIdle(() => checkContentLater(wgba))
+    .then(async (bad) => {
+      if (!bad) return;
+      logLine("WARN", `.wgba 목차의 푼 code SHA-256 이 실제 code 와 다릅니다 ${meta.name} — 빌드 id ${wgba.build.slice(0, 8)} → ${bad.build.slice(0, 8)}`);
+      // 그 사이 같은 항목에 다른 파일을 넣었으면 건드리지 않음
+      const record = meta.transient ? null : await store.meta(key).catch(() => null);
+      if (record?.build === wgba.build) await store.patch(key, { build: bad.build }).catch(() => {});
+      if (state.game !== game) return;
+      state.game.build = bad.build;
+      player.net?.rebuild?.(bad.build);
+      toast(wgbaErrorText({ code: "hash" }), "warn");
+    })
+    .catch((error) => logLine("WARN", `푼 code SHA-256 나중 확인 실패: ${reason(error)}`));
 }
 
 const patchNeed = (manifest) =>
@@ -3119,13 +3165,14 @@ async function makeFromPatch(fileName, bytes, romFile) {
   return { meta: kept.meta, bytes: made.wgba, loader, wgba: kept.wgba, note: join(t("status.patchMade", { name: chosen.name, base: made.base.name }), kept.note) };
 }
 
-async function launch(meta, bytes, { note = "", loader = null, wgba = undefined } = {}) {
+async function launch(meta, bytes, { note = "", loader = null, wgba = undefined, saving = null } = {}) {
   await closeGame({ quiet: true });
   loader?.set("open", 0);
   let text;
   try {
-    text = meta.type === "wgba" || meta.type === "wasm" ? await openWasm(meta, bytes, wgba) : await openRom(meta, bytes);
+    text = meta.type === "wgba" || meta.type === "wasm" ? await openWasm(meta, bytes, wgba, saving) : await openRom(meta, bytes);
   } catch (error) {
+    if (saving) await saving.catch(() => "");
     if (loader) {
       await loader.fail(reason(error), "open");
       state.loader = null;
@@ -3140,6 +3187,7 @@ async function launch(meta, bytes, { note = "", loader = null, wgba = undefined 
   }
   loader?.finish();
   state.loader = null;
+  if (saving) note = join(note, await saving);
   if (!note && meta.gameId) note = t("web.wgba.opened", { name: displayName(meta), version: versionText(meta) });
   if (!meta.transient) {
     savePrefs({ lastGame: store.romKey(meta.id) });
@@ -3204,10 +3252,10 @@ async function openBytes(name, bytes) {
     }
     if (picked) return picked.bytes ? launch(picked.meta, picked.bytes, { note: picked.note }) : launchStored(picked);
   }
-  const kept = await importGame(name, bytes);
+  const kept = await importGame(name, bytes, { parallel: true });
   if (!kept) return false;
   if (kept.stored) return launchStored(kept);
-  return launch(kept.meta, bytes, { note: kept.note, wgba: kept.wgba });
+  return launch(kept.meta, bytes, { note: kept.note, wgba: kept.wgba, saving: kept.saving });
 }
 
 const PATCH_ROM_TYPES = new Set(["gba", "agb", "bin"]);

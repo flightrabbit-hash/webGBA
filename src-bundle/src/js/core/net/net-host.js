@@ -313,6 +313,17 @@ export class NetHost {
     return purpose?.room && this.roomCompat ? this.roomCompat : this.compat;
   }
 
+  /** 켜기 뒤 확인(목차의 푼 code SHA-256 ≠ 실제)으로 빌드 id 가 바뀜 → 같은 빌드 키를 실제 값으로. 틀린 키로 잡은 exact 연결은 끊음. */
+  rebuild(build) {
+    if (!this.game || !this.config || this.build === build) return false;
+    this.build = build;
+    this.compat = compatKey({ id: this.manifest?.id ?? "", compat: this.config.compat, build, game: this.game.gameCompat() });
+    const purpose = this.config.purposes?.find((p) => p.id === this.request?.purpose?.id);
+    if (this.session && this.config.compat === "exact" && !(purpose?.room && this.roomCompat)) this.drop();
+    this.changed();
+    return true;
+  }
+
   compatKeys() {
     return Promise.all([this.compat, this.roomCompat].filter(Boolean));
   }
