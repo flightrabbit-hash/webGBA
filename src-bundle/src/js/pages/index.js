@@ -21,6 +21,8 @@ import { defaultNick, NetWindow, noticeLevel, noticeText, purposeName } from "..
 import { BoardPanel, centerBoardInk, centerBoardNodes } from "../app/board-panel.js";
 import { errorText, Journal } from "../app/journal.js";
 import { createScreenFilter } from "../app/screen-filter-ui.js";
+import { canvasPng, GameRecorder, makeShot, recExt, recType, REC_MAX_MS, shotKind, shotName, SHOT_FOLDER } from "../app/game-shot.js";
+import { HOTKEYS, hotkeysFor, hotkeyText, isModCode, matchHotkey, MOD_CODES } from "../app/hotkeys.js";
 import { APP_API, Signal } from "../core/net/signal.js";
 import * as settings from "../app/settings.js";
 import * as theme from "../shell/theme.js";
@@ -50,6 +52,8 @@ const el = {
   startRecentHead: $("start-recent-head"),
   paused: $("paused"),
   status: $("status"),
+  recBadge: $("rec-badge"),
+  recTime: $("rec-time"),
   statusRight: $("status-right"),
   osdrag: $("osdrag"),
   osdragFrame: $("osdrag-frame"),
@@ -602,6 +606,7 @@ function icon(name) {
 
 function status(text, level = "info") {
   el.status.removeAttribute("data-i18n");
+  delete el.status.dataset.link;
   el.status.textContent = hidePaths(text);
   el.status.classList.toggle("is-warn", level === "warn");
   el.status.classList.toggle("is-error", level === "error");
@@ -1392,6 +1397,7 @@ function focusFrame() {
 async function closeGame({ quiet = false, why = "닫기" } = {}) {
   if (!state.game) return "";
   const game = state.game;
+  const recEnd = rec ? await stopRec("closed") : null;
   journal.watch(false);
   if (player.active) await player.stop();
   noteClose(game, why);
@@ -1406,7 +1412,7 @@ async function closeGame({ quiet = false, why = "닫기" } = {}) {
   filterUi.onClosed();
   syncControls();
   renderPanel();
-  if (!quiet) status(t("status.closed"));
+  if (!quiet && !recEnd) status(t("status.closed"));
 }
 
 async function openDialogFile() {
@@ -1761,7 +1767,15 @@ function helpBody() {
   const note = document.createElement("p");
   note.className = "keys__note";
   note.textContent = t("help.pageNote");
-  return [list, note];
+  const head = Object.assign(document.createElement("p"), { className: "dialog__sub", textContent: t("hotkey.title") });
+  const hot = document.createElement("dl");
+  hot.className = "help";
+  hot.dataset.list = "hotkeys";
+  for (const entry of hotkeysFor("exe")) {
+    hot.append(Object.assign(document.createElement("dt"), { textContent: t(`hotkey.${entry.id}`) }), Object.assign(document.createElement("dd"), { textContent: hotkeyText(entry) }));
+  }
+  const hotNote = Object.assign(document.createElement("p"), { className: "keys__note", textContent: t("hotkey.note") });
+  return [list, note, head, hot, hotNote];
 }
 
 async function showInfo() {
@@ -1825,6 +1839,7 @@ async function settingsSnapshot() {
   const ini = state.info?.settings ?? {};
   return {
     scaleMode: integerScale() ? "integer" : "fit",
+    shotKind: shotKind(state.prefs.shotKind),
     railCollapsed: Boolean(state.prefs.railCollapsed),
     pauseWhenHidden: Boolean(ini.pauseWhenHidden),
     muted: player.muted,
@@ -1874,6 +1889,7 @@ function settingChanges(patch, before) {
 async function applySettings(next) {
   const patch = {
     scaleMode: next.scaleMode === "integer" ? "integer" : "fit",
+    shotKind: shotKind(next.shotKind),
     railCollapsed: Boolean(next.railCollapsed),
     muted: Boolean(next.muted),
     volume: next.volume,
@@ -2148,6 +2164,7 @@ async function resetGame() {
   if (!state.game) return;
   if (!(await confirmDialog(t("confirm.resetTitle"), t("confirm.resetText")))) return;
   journal.info("게임", `다시 시작 · ${state.game.info ? `${state.game.info.gameId} ${state.game.info.version}` : state.game.name}`);
+  if (rec) await stopRec("user");
   if (state.game.kind === "frame") {
     el.frame.src = el.frame.src;
     status(t("status.frameReloaded"));
@@ -2175,6 +2192,166 @@ async function shutdown() {
   } finally {
     await core.logFlush();
     await win.close();
+  }
+}
+
+const shotDir = () => `${state.info?.picturesDir || state.info?.stateDir || ""}\\${SHOT_FOLDER}`;
+const canShot = () => player.active && state.game?.kind !== "frame";
+const shotTitle = () => state.game?.label || state.game?.title || state.game?.name || "webGBA";
+const hotkeyOf = (id) => hotkeyText(HOTKEYS.find((entry) => entry.id === id));
+const fmtClock = (ms) => {
+  const s = Math.floor(ms / 1000);
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+};
+let rec = null;
+let recTimer = 0;
+let revealTarget = "";
+el.status.addEventListener("click", () => {
+  if (el.status.dataset.link && revealTarget) core.revealPath(revealTarget).catch((error) => status(reason(error), "error"));
+});
+
+function noteSaved(text, path, level = "info") {
+  status(text, level);
+  revealTarget = path;
+  el.status.dataset.link = "1";
+}
+
+function flashGame() {
+  const node = player.host?.script ? player.host.frame : el.screen;
+  if (!node) return;
+  node.classList.remove("is-flash");
+  void node.offsetWidth;
+  node.classList.add("is-flash");
+  node.addEventListener("animationend", () => node.classList.remove("is-flash"), { once: true });
+}
+
+async function takeShot(from = "메뉴") {
+  if (state.game?.kind === "frame") return status(t("shot.unsupported"), "warn");
+  if (!canShot()) return status(t("shot.none"), "warn");
+  if (state.shotBusy) return;
+  state.shotBusy = true;
+  try {
+    const shot = await makeShot(player, { kind: shotKind(state.prefs.shotKind), filter: (src, w, h) => filterUi.shot(src, w, h) });
+    if (!shot) return status(t("shot.fail"), "warn");
+    flashGame();
+    const name = shotName(shotTitle());
+    const bytes = new Uint8Array(await (await canvasPng(shot.canvas)).arrayBuffer());
+    const path = `${shotDir()}\\${name}`;
+    await core.fileWriteBytes(path, bytes);
+    journal.info("캡처", `${from} · ${path} · ${shot.width}×${shot.height} ${shot.kind} · ${bytes.length}B`);
+    noteSaved(t("shot.saved", { name }), path);
+  } catch (error) {
+    status(t("shot.failWhy", { reason: reason(error) }), "error");
+  } finally {
+    state.shotBusy = false;
+  }
+}
+
+function syncRec() {
+  const on = Boolean(rec);
+  if (el.recBadge.hidden !== !on) el.recBadge.hidden = !on;
+  if (!on) return;
+  const text = fmtClock(rec.elapsedMs);
+  if (el.recTime.textContent !== text) el.recTime.textContent = text;
+  el.recBadge.classList.toggle("is-held", rec.held);
+}
+
+async function toggleRec(from = "메뉴") {
+  if (rec) return stopRec("user");
+  if (state.game?.kind === "frame") return status(t("shot.unsupported"), "warn");
+  if (!canShot()) return status(t("shot.none"), "warn");
+  const type = recType();
+  if (!type) return status(t("rec.unsupported"), "warn");
+  const name = shotName(shotTitle(), recExt(type));
+  const path = `${shotDir()}\\${name}`;
+  const recorder = new GameRecorder({
+    player,
+    type,
+    onData: (bytes, first) => core.fileAppendBytes(path, bytes, first),
+    onPause: () => syncRec(),
+    onEnd: (result) => endRec(recorder, result),
+  });
+  Object.assign(recorder, { name, path });
+  rec = recorder;
+  status(t("rec.preparing"));
+  try {
+    await recorder.start();
+  } catch (error) {
+    rec = null;
+    syncRec();
+    status(t("rec.fail", { reason: reason(error) }), "error");
+    journal.warn("녹화", `시작 실패 · ${reason(error)}`);
+    return;
+  }
+  journal.info("녹화", `시작(${from}) · ${path} · ${type} · ${recorder.width}×${recorder.height} ×${recorder.scale} · 소리 ${recorder.audio ? "있음" : "없음"}`);
+  status(t("rec.started", { key: hotkeyOf("record") }));
+  clearInterval(recTimer);
+  recTimer = setInterval(syncRec, 500);
+  syncRec();
+}
+
+async function stopRec(why = "user") {
+  const r = rec;
+  if (!r) return;
+  return r.stop(why);
+}
+
+function endRec(recorder, result) {
+  if (rec === recorder) rec = null;
+  clearInterval(recTimer);
+  syncRec();
+  journal.info("녹화", `끝(${result.why}) · ${recorder.path} · ${result.frames}프레임 · ${result.bytes}B · ${(result.ms / 1000).toFixed(1)}초${result.error ? ` · 오류 ${result.error}` : ""}`);
+  const name = recorder.name;
+  if (!result.bytes && !result.error) return status(t("rec.cancelled"));
+  if (result.error && !result.bytes) return status(t("rec.fail", { reason: result.error }), "error");
+  if (result.error) return noteSaved(t("rec.fail", { reason: result.error }), recorder.path, "error");
+  if (result.why === "limit") return noteSaved(t("rec.limit", { min: Math.round(REC_MAX_MS / 60000), name }), recorder.path, "warn");
+  if (result.why === "closed") return noteSaved(t("rec.closed", { name }), recorder.path);
+  noteSaved(t("rec.saved", { name, time: fmtClock(result.ms) }), recorder.path);
+}
+
+async function openShotFolder() {
+  try {
+    await core.revealPath(shotDir());
+  } catch (error) {
+    status(reason(error), "error");
+  }
+}
+
+async function loadStateAsk(slot) {
+  if (!player.canState) return stateProblem(t("status.noStateSupport"), "warn");
+  const ok = await openDialog({ title: t("hotkey.loadTitle", { slot }), body: [Object.assign(document.createElement("p"), { className: "dialog__lead", textContent: t("hotkey.loadText") })], actions: [{ label: "CANCEL", value: false }, { label: "OK", go: true, value: true }] });
+  if (ok) await loadStateFrom(slot);
+}
+
+function releaseModKeys() {
+  for (const code of [...MOD_CODES, "ShiftLeft", "ShiftRight"]) if (player.keymap.has(code)) player.keyUp(code);
+}
+
+function runHotkey(hit) {
+  releaseModKeys();
+  journal.info("입력", `앱 단축키 ${hit.id}${hit.slot ? ` ${hit.slot}` : ""}`);
+  switch (hit.id) {
+    case "shot":
+      return takeShot("단축키");
+    case "record":
+      return toggleRec("단축키");
+    case "pause":
+      return togglePause("단축키");
+    case "fast":
+      return player.net.active ? null : toggleFast();
+    case "mute":
+      return toggleMute();
+    case "menu": {
+      const anchor = document.querySelector('.menubar__item[data-menu="game"]');
+      return state.menuName === "game" ? closeMenu() : openMenu("game", anchor);
+    }
+    case "list":
+      return openDialog({ title: t("help.title"), body: helpBody(), actions: [{ label: "CLOSE", go: true, value: null }] });
+    case "stateLoad":
+      return player.active ? loadStateAsk(hit.slot) : null;
+    case "stateSave":
+      return player.active ? saveStateTo(hit.slot) : null;
   }
 }
 
@@ -2213,6 +2390,10 @@ function menuItems(name) {
       { label: t(player.paused ? "menu.resume" : "menu.pause"), keys: "Pause", run: () => togglePause("메뉴"), disabled: !hosted },
       { label: t("menu.reset"), keys: "Ctrl+R", run: resetGame, disabled: !game || player.net.locked },
       player.net.active ? { label: t("board.open"), keys: "Tab", run: () => (mp.open ? closeMp() : openMp()), disabled: !mpWanted(), checked: mp.open } : { label: t("menu.fast"), keys: "Tab", run: toggleFast, disabled: !hosted || player.net.locked, checked: player.fast },
+      { sep: true },
+      { label: t("shot.menu"), keys: hotkeyOf("shot"), run: () => takeShot("메뉴"), disabled: !canShot() },
+      { label: t(rec ? "menu.recStop" : "menu.recStart"), keys: hotkeyOf("record"), run: () => toggleRec("메뉴"), disabled: !rec && !canShot(), checked: Boolean(rec) },
+      { label: t("menu.shotFolder"), run: openShotFolder },
       { sep: true },
       { label: t("menu.stateSave", { slot: slot() }), keys: `Shift+F${slot()}`, run: () => saveStateTo(slot()), disabled: !player.canState, blocked: player.net.locked },
       { label: t("menu.stateLoad", { slot: slot() }), keys: `F${slot()}`, run: () => loadStateFrom(slot()), disabled: !player.canState, blocked: player.net.locked },
@@ -2391,6 +2572,17 @@ function onKeyDown(event) {
   }
   if (filterUi.onKey(event)) return;
   const code = codeOf(event);
+  const hit = typingTarget(event.target) ? null : matchHotkey(event, "exe");
+  if (hit) {
+    event.preventDefault();
+    if (!event.repeat) runHotkey(hit);
+    return;
+  }
+  if ((event.ctrlKey || event.altKey || event.metaKey) && !typingTarget(event.target) && !isModCode(code) && !MOD_CODES.some((c) => player.keymap.has(c)) && player.keymap.has(code)) {
+    if (!event.repeat) hotkey(event);
+    event.preventDefault();
+    return;
+  }
   if (event.repeat && player.keymap.has(code)) {
     event.preventDefault();
     if (player.active && !typingTarget(event.target)) player.keyDown(code, event);

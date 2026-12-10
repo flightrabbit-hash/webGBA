@@ -354,6 +354,7 @@ export class Player {
     this.onHalt = onHalt ?? (() => {});
     // ② 자체 JS 게임의 상태가 바뀜(퀵슬롯을 쓸 수 있게 됨·멈춤 등) → 화면이 버튼을 다시 그린다
     this.onChange = onChange ?? (() => {});
+    this.onPaint = null;
     this.padNow = 0;
     this.host = null;
     this.saveId = "";
@@ -1504,12 +1505,12 @@ export class Player {
 
   paint() {
     const overlay = this.gpu ? this.host.gpuOverlay : 2;
-    if (this.gpu && overlay !== 2) {
-      this.ctx.drawImage(this.gpu.compose(overlay === 1 ? this.host.framebuffer() : null), 0, 0);
-      return;
+    if (this.gpu && overlay !== 2) this.ctx.drawImage(this.gpu.compose(overlay === 1 ? this.host.framebuffer() : null), 0, 0);
+    else {
+      this.image.data.set(this.host.framebuffer());
+      this.ctx.putImageData(this.image, 0, 0);
     }
-    this.image.data.set(this.host.framebuffer());
-    this.ctx.putImageData(this.image, 0, 0);
+    this.onPaint?.();
   }
 
   async reset() {

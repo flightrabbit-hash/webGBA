@@ -1702,6 +1702,24 @@ const ICONS = {
        ................
        ................`),
   ],
+  camera: [
+    L(`................
+       ................
+       ......wwww......
+       ..wwwwwwwwwwww..
+       .wwwwwwwwwwwwww.
+       .wwwww....wwwww.
+       .wwww......wwww.
+       .wwww..ww..wwww.
+       .wwww..ww..wwww.
+       .wwww......wwww.
+       .wwwww....wwwww.
+       .wwwwwwwwwwwwww.
+       ..wwwwwwwwwwww..
+       ................
+       ................
+       ................`),
+  ],
 };
 
 export const ICON_NAMES = Object.keys(ICONS);

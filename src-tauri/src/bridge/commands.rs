@@ -45,6 +45,7 @@ pub struct RuntimeInfo {
     app_dir: String,
     exe_name: String,
     updated_from: Option<String>,
+    pictures_dir: String,
 }
 
 #[tauri::command]
@@ -61,6 +62,7 @@ pub fn runtime_info(state: tauri::State<'_, crate::AppState>) -> RuntimeInfo {
         app_dir: ui::app_root().to_string_lossy().into_owned(),
         exe_name: crate::app_update::exe_name(),
         updated_from: crate::app_update::updated_from(),
+        pictures_dir: files::pictures_dir().to_string_lossy().into_owned(),
     }
 }
 
@@ -151,6 +153,15 @@ pub fn file_write_bytes(request: Request<'_>) -> Result<()> {
     let path = header(&request, "x-path")?;
     let bytes = raw_body(&request)?;
     files::write_atomic(std::path::Path::new(&path), &bytes)
+}
+
+/// 녹화 조각 이어 쓰기: x-first "1" 이면 새 파일, 아니면 끝에 붙인다.
+#[tauri::command]
+pub fn file_append_bytes(request: Request<'_>) -> Result<()> {
+    let path = header(&request, "x-path")?;
+    let first = header(&request, "x-first").map(|v| v == "1").unwrap_or(false);
+    let bytes = raw_body(&request)?;
+    files::append(std::path::Path::new(&path), &bytes, first)
 }
 
 #[tauri::command]

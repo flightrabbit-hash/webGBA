@@ -321,5 +321,13 @@
   "web.saveImport.corrupt": "내용이 손상되었습니다",
   "web.saveImport.notSave": "세이브 파일이 아닙니다",
   "web.saveImport.files": "파일 {count}개",
-  "web.saveImport.adopted": "기다리던 세이브를 이었습니다: {name}"
+  "web.saveImport.adopted": "기다리던 세이브를 이었습니다: {name}",
+  "web.shot.saved": "화면을 캡처했습니다: {name}",
+  "web.shot.shared": "화면 캡처를 저장했습니다",
+  "web.shot.cancel": "화면 캡처를 저장하지 않았습니다",
+  "web.shot.askShare": "{name}을(를) 공유 시트로 엽니다. 「이미지 저장」을 누르면 사진 앱에 저장됩니다.",
+  "web.shot.share": "공유",
+  "web.quick.autoOnly": "9번 칸은 자동 저장 전용입니다",
+  "web.quick.savedKey": "{slot}에 저장했습니다",
+  "web.keys.modNo": "웹에서는 Ctrl · Alt · ⌘ 키를 게임 키로 쓸 수 없습니다(앱 단축키 · 브라우저 단축키 몫). Shift나 다른 키를 고르세요."
 }

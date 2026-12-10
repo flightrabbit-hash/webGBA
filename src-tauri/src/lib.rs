@@ -207,6 +207,7 @@ pub fn run() {
             bridge::commands::file_stat,
             bridge::commands::file_read_bytes,
             bridge::commands::file_write_bytes,
+            bridge::commands::file_append_bytes,
             bridge::commands::rom_read,
             bridge::commands::zip_list,
             bridge::commands::zip_extract,

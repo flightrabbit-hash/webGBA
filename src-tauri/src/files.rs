@@ -233,6 +233,45 @@ pub fn write_in_place(target: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(io_at(target))
 }
 
+/// 녹화 조각 이어 쓰기: first 면 새로 만들고(있으면 비움), 아니면 끝에 붙인다. 폴더가 없으면 만든다.
+pub fn append(target: &Path, bytes: &[u8], first: bool) -> Result<()> {
+    use std::io::Write;
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(io_at(parent))?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true);
+    if first {
+        options.write(true).truncate(true);
+    } else {
+        options.append(true);
+    }
+    let mut file = options.open(target).map_err(io_at(target))?;
+    file.write_all(bytes).map_err(io_at(target))
+}
+
+/// 화면 캡처 · 녹화를 둘 사진 폴더(알려진 폴더 Pictures — 사용자가 OneDrive 등으로 옮긴 곳 그대로). 못 얻으면 %USERPROFILE%\Pictures.
+pub fn pictures_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Com::CoTaskMemFree;
+        use windows::Win32::UI::Shell::{FOLDERID_Pictures, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+        // SAFETY: 돌려받은 문자열은 읽은 뒤 CoTaskMemFree 로 한 번만 푼다.
+        unsafe {
+            if let Ok(raw) = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) {
+                let text = raw.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(raw.0 as *const _));
+                if !text.is_empty() {
+                    return PathBuf::from(text);
+                }
+            }
+        }
+    }
+    std::env::var_os("USERPROFILE")
+        .map(|home| PathBuf::from(home).join("Pictures"))
+        .unwrap_or_else(|| crate::ui::dir(crate::ui::STATE_DIR))
+}
+
 /// 탐색기에서 보이기. 파일이면 그 파일을 고른 채로, 폴더면 그 폴더를 연다.
 pub fn reveal(path: &str) -> Result<()> {
     let full = Path::new(path);
@@ -249,6 +288,25 @@ pub fn reveal(path: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_chunks() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target").join(format!("test-append-{}", std::process::id()));
+        let file = dir.join("webGBA").join("rec.webm");
+        append(&file, b"ab", true).unwrap();
+        append(&file, b"cd", false).unwrap();
+        append(&file, b"ef", false).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"abcdef");
+        append(&file, b"x", true).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pictures_folder() {
+        let dir = pictures_dir();
+        assert!(dir.is_absolute(), "{}", dir.display());
+    }
 
     #[test]
     fn hidden_entries() {
