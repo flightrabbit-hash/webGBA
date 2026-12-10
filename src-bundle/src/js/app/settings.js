@@ -1,6 +1,8 @@
 import * as theme from "../shell/theme.js";
 import { CHANGED as LANG_CHANGED, LANGS, lang, t } from "../shell/i18n.js";
 import { AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, codeOf, DPAD_DEFAULT, FRAME_MS, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroFrameCount } from "./player.js";
+import { modBound } from "./hotkeys.js";
+import { SHOT_DEFAULT } from "./game-shot.js";
 
 const el = {};
 
@@ -52,6 +54,7 @@ const FIELDS = [
     group: "screen",
     items: [
       { key: "scaleMode", type: "radio", default: "fit", options: ["fit", "integer"] },
+      { key: "shotKind", type: "radio", default: SHOT_DEFAULT, options: ["scaled", "raw", "filter"] },
       { key: "railCollapsed", default: false },
       { key: "pauseWhenHidden", default: false },
     ],
@@ -589,6 +592,16 @@ function drawKeys() {
     const text = draft?.keyLayout?.note ?? "";
     el.keysGame.textContent = text;
     el.keysGame.hidden = !text;
+  }
+  let modNote = el.keys.parentElement?.querySelector(".keys__mod");
+  if (!modNote && el.keys.parentElement) {
+    modNote = document.createElement("p");
+    modNote.className = "cfg__note keys__mod";
+    el.keys.before(modNote);
+  }
+  if (modNote) {
+    modNote.textContent = t("hotkey.modWarn");
+    modNote.hidden = !modBound(keys);
   }
   for (const name of keyOrder()) {
     const label = document.createElement("span");

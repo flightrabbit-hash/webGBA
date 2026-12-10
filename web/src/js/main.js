@@ -33,6 +33,8 @@ import { GAME_GROUPS, groupEntry } from "./core/wgba-update.js";
 import { ADMIN_PATH, adminClient, downloadBytes } from "./core/admin.js";
 import { createAdminFlow } from "./app/admin-ui.js";
 import { createScreenFilter } from "./app/screen-filter-ui.js";
+import { canvasPngNow, makeShot, shotKind, shotName, SHOT_KINDS } from "./app/game-shot.js";
+import { hotkeysFor, hotkeyText, isMac, matchHotkey, modBound, MOD_CODES } from "./app/hotkeys.js";
 
 const { t } = i18n;
 const $ = (id) => document.getElementById(id);
@@ -60,6 +62,7 @@ const el = {
   btnSaves: $("btnSaves"),
   btnQuit: $("btnQuit"),
   btnPause: $("btnPause"),
+  btnShot: $("btnShot"),
   btnQuick: $("btnQuick"),
   btnNet: $("btnNet"),
   btnFast: $("btnFast"),
@@ -1354,7 +1357,7 @@ function paintFrame() {
 }
 
 function toolColumnFits(height) {
-  const left = [el.btnOpen, el.btnLibrary, el.btnSaves, el.btnQuit, el.btnQuick].filter((node) => !node.hidden).length;
+  const left = [el.btnOpen, el.btnLibrary, el.btnSaves, el.btnShot, el.btnQuit, el.btnQuick].filter((node) => !node.hidden).length;
   const right = TOOL_RIGHT_ORDER.filter((id) => !$(id).hidden).length;
   const rows = Math.max(left, right);
   return TOOL_TOP + rows * TOOL_ART.h * 2 + (rows - 1) * TOOL_GAP <= height;
@@ -1862,8 +1865,9 @@ function syncControls() {
   el.btnMenu.setAttribute("aria-expanded", String(Boolean(state.menuOpen)));
   el.btnQuick.setAttribute("aria-disabled", String(!canQuick() || player.net.locked));
   if (el.btnQuit.disabled !== !running) el.btnQuit.disabled = !running;
-  if (el.btnFilter.hidden !== !running) {
+  if (el.btnFilter.hidden !== !running || el.btnShot.hidden !== !running) {
     el.btnFilter.hidden = !running;
+    el.btnShot.hidden = !running;
     if (document.documentElement.dataset.ready) layout();
   }
   if (el.btnPause.disabled !== (!running || userPaused)) el.btnPause.disabled = !running || userPaused;
@@ -5069,6 +5073,108 @@ async function renderSaves() {
   el.sheetBody.replaceChildren(...children.filter(Boolean));
 }
 
+function flashShot() {
+  const node = make("div", "shot-flash");
+  node.setAttribute("aria-hidden", "true");
+  const still = reducedMotion();
+  node.classList.toggle("is-still", still);
+  node.addEventListener("animationend", () => node.remove());
+  setTimeout(() => node.remove(), still ? 120 : 1000);
+  el.screen.append(node);
+}
+
+async function shareShot(file) {
+  try {
+    await navigator.share({ files: [file] });
+    return "shared";
+  } catch (error) {
+    return error?.name === "AbortError" ? "cancel" : error?.name === "NotAllowedError" ? "gesture" : "fail";
+  }
+}
+
+async function saveShot(name, bytes) {
+  if (isIos() && typeof navigator.share === "function" && typeof navigator.canShare === "function") {
+    const file = new File([bytes], name, { type: "image/png" });
+    if (navigator.canShare({ files: [file] })) {
+      let how = await shareShot(file);
+      if (how === "gesture" && (await confirmDialog(t("shot.menu"), t("web.shot.askShare", { name }), t("web.shot.share")))) how = await shareShot(file);
+      if (how === "shared") return toast(t("web.shot.shared"));
+      if (how === "cancel" || how === "gesture") return toast(t("web.shot.cancel"));
+    }
+  }
+  saveToDisk(name, bytes, "image/png");
+  toast(t("web.shot.saved", { name }));
+}
+
+async function takeShot(from = "menu") {
+  if (state.menuOpen) setMenu(false, { instant: true });
+  if (!state.game || !player.host) return toast(t("shot.none"), "warn");
+  if (state.shotBusy) return;
+  state.shotBusy = true;
+  try {
+    const shot = await makeShot(player, { kind: shotKind(state.prefs.shotKind), filter: (src, w, h) => filterUi?.shot(src, w, h) ?? null });
+    if (!shot) return toast(t("shot.fail"), "warn");
+    flashShot();
+    const name = shotName(gameTitle(state.game));
+    const bytes = canvasPngNow(shot.canvas);
+    state.lastShot = { name, width: shot.width, height: shot.height, kind: shot.kind, scale: shot.scale, bytes };
+    logLine("INFO", `화면 캡처(${from}) ${name} ${shot.width}×${shot.height} ${shot.kind} ${bytes.length}B`);
+    await saveShot(name, bytes);
+  } catch (error) {
+    toast(t("shot.failWhy", { reason: reason(error) }), "error");
+  } finally {
+    state.shotBusy = false;
+  }
+}
+
+function releaseModKeys() {
+  for (const code of [...MOD_CODES, "ShiftLeft", "ShiftRight"]) if (player.keymap.has(code)) player.keyUp(code);
+}
+
+async function quickByKey(slot, save) {
+  if (!state.game) return toast(t("web.quick.noGame"), "warn");
+  if (!canQuick()) return toast(t("web.quick.noState"), "warn");
+  if (player.net.locked) return toast(t("net.blockQuick"), "warn");
+  if (save) {
+    if (slot === AUTO_SLOT) return toast(t("web.quick.autoOnly"), "warn");
+    if (await quickSave(slot)) toast(t("web.quick.savedKey", { slot: slotLabel(slot) }));
+    return;
+  }
+  const info = (await store.states(state.game.saveId).catch(() => [])).find((item) => item.slot === slot);
+  if (!info) return toast(t("web.quick.missing"), "warn");
+  if (!(await confirmDialog(t("web.quick.loadTitle", { slot: slotLabel(slot) }), t("web.quick.loadText", { time: fmtTime(info.saved) }), t("web.quick.loadOk")))) return;
+  await quickLoad(slot);
+}
+
+function runHotkey(hit) {
+  releaseModKeys();
+  logLine("INFO", `앱 단축키 ${hit.id}${hit.slot ? ` ${hit.slot}` : ""}`);
+  switch (hit.id) {
+    case "shot":
+      return takeShot("key");
+    case "pause":
+      return state.game && togglePause();
+    case "fast":
+      return state.game && toggleFast();
+    case "mute":
+      return toggleSound();
+    case "full":
+      return el.btnFull.hidden ? null : toggleFullscreen();
+    case "menu":
+      return setMenu(!state.menuOpen);
+    case "list":
+      return openSheet("help");
+    case "stateLoad":
+    case "stateSave":
+      return quickByKey(hit.slot, hit.id === "stateSave");
+  }
+}
+
+function hotkeyRows() {
+  const mac = isMac();
+  return hotkeysFor("web").map((entry) => [t(entry.id === "fast" ? "web.speed" : `hotkey.${entry.id}`), hotkeyText(entry, { mac })]);
+}
+
 // ── 퀵슬롯(빠른 저장·불러오기) ──
 // 게임 id 마다 칸 1~9(IndexedDB 키 state:<id>:<칸>). 9번은 자동 저장 전용 — 사람은 불러오기만.
 // 상태 저장 내보내기(Web_State*)가 있는 코어(.gba = mGBA)만 된다. 상태에는 게임 안 세이브(.sav) 내용이 들어가지 않는다.
@@ -5680,8 +5786,12 @@ function keysGroup() {
       event.stopImmediatePropagation();
       const code = codeOf(event);
       stopKeyWait();
-      if (code && code !== "Escape") assign(name, index, code);
-      else draw();
+      if (code && MOD_CODES.includes(code)) {
+        toast(t("web.keys.modNo"), "warn");
+        draw();
+      } else if (code && code !== "Escape") {
+        assign(name, index, code);
+      } else draw();
     };
     const tick = () => {
       const pressed = padPressedNow();
@@ -5746,6 +5856,7 @@ function keysGroup() {
   return group(
     t("web.keys.title"),
     make("p", "note", t("web.keys.note")),
+    modBound(keys) ? make("p", "note note--warn", t("web.keys.modNo")) : null,
     grid,
     foot,
     switchField(t("web.padAutoHide"), t("web.padAutoHide.note"), p.padAutoHide !== false, (on) => {
@@ -5816,7 +5927,11 @@ function renderSettings() {
           })
         : null,
     ),
-    group("", ...filterUi.settingsRows()),
+    group(
+      "",
+      ...filterUi.settingsRows(),
+      selectField(t("cfg.shotKind"), t("cfg.shotKind.note"), SHOT_KINDS.map((value) => ({ value, label: t(`cfg.shotKind.${value}`) })), shotKind(p.shotKind), (value) => savePrefs({ shotKind: value })),
+    ),
     group(
       "",
       switchField(t("cfg.muted"), "", p.muted, (on) => {
@@ -6239,7 +6354,14 @@ function renderHelp() {
     list.append(make("dt", "", t("key.FAST")), make("dd", "", keys.FAST.map(keyName).join(" · ")));
   }
   list.append(make("dt", "", t("web.speed")), make("dd", "", t("keyCode.Tab")), make("dt", "", t("help.pause")), make("dd", "", "P · Pause"), make("dt", "", t("web.help.mute")), make("dd", "", keyName(MUTE_KEY)));
-  el.sheetBody.replaceChildren(group(t("web.help.keyboard"), list), group(t("web.help.touchTitle"), make("p", "note", t("web.help.touch")), make("p", "note", t("web.help.gamepad"))));
+  const hot = make("dl", "keys");
+  hot.dataset.list = "hotkeys";
+  for (const [what, how] of hotkeyRows()) hot.append(make("dt", "", what), make("dd", "", how));
+  el.sheetBody.replaceChildren(
+    group(t("web.help.keyboard"), list),
+    group(t("hotkey.title"), hot, make("p", "note", t("hotkey.note")), isMac() ? make("p", "note", t("hotkey.mac")) : null),
+    group(t("web.help.touchTitle"), make("p", "note", t("web.help.touch")), make("p", "note", t("web.help.gamepad"))),
+  );
 }
 
 function outLink(href, label) {
@@ -6358,20 +6480,27 @@ function onKeyDown(event) {
     return;
   }
   if (typing(event.target)) return;
-  if ((event.ctrlKey || event.metaKey) && event.code === "KeyO") {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && event.code === "KeyO") {
     event.preventDefault();
     pickFile({ multiple: true }).then(openFiles);
+    return;
+  }
+  const hit = matchHotkey(event, "web");
+  if (hit) {
+    event.preventDefault();
+    if (!event.repeat) runHotkey(hit);
     return;
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   const code = codeOf(event);
   if (!state.game) return;
-  if (code === "Tab") {
+  const gameKey = player.keymap.has(code);
+  if (code === "Tab" && !gameKey) {
     event.preventDefault();
     if (!event.repeat) toggleFast();
     return;
   }
-  if (code === "KeyP" || code === "Pause") {
+  if ((code === "KeyP" || code === "Pause") && !gameKey) {
     event.preventDefault();
     if (!event.repeat) togglePause();
     return;
@@ -6479,6 +6608,7 @@ function wire() {
   watchStartPad();
   watchPadLink();
   el.btnQuick.addEventListener("click", openQuick);
+  el.btnShot.addEventListener("click", () => takeShot("menu"));
   el.btnNet.addEventListener("click", onNetButton);
   el.btnSettings.addEventListener("click", () => openSheet("settings"));
   el.btnSound.addEventListener("click", toggleSound);
@@ -7103,7 +7233,7 @@ function startTouchDebug() {
   requestAnimationFrame(draw);
 }
 
-window.webgba = { player, pad, skin, store, state, layout, filter: filterUi, updater, importGame, quickSave, quickLoad, closeGame, openStored, openFiles, openLoader, toast, refreshStart, textInk, setInput: setInputFrom, openSheet, renderSheet, applyTheme, padEditor, version: BUILD, net: { win: netWin, open: openNet, nick: netNick, board: { open: openBoard, close: closeBoard, render: renderBoard, panel: boardPanel, state: boardState, root: boardRoot } } };
+window.webgba = { player, pad, skin, store, state, layout, filter: filterUi, updater, importGame, quickSave, quickLoad, takeShot, closeGame, openStored, openFiles, openLoader, toast, refreshStart, textInk, setInput: setInputFrom, openSheet, renderSheet, applyTheme, padEditor, version: BUILD, net: { win: netWin, open: openNet, nick: netNick, board: { open: openBoard, close: closeBoard, render: renderBoard, panel: boardPanel, state: boardState, root: boardRoot } } };
 
 boot().catch((error) => {
   console.error(error);

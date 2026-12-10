@@ -4663,3 +4663,73 @@ body[data-sf="sample"] .start {
     color: var(--text);
   }
 }
+
+.stage__screen.is-flash,
+.stage__frame.is-flash,
+.script-frame.is-flash {
+  animation: shot-flash 260ms ease-out;
+}
+
+@keyframes shot-flash {
+  from {
+    filter: brightness(2.4);
+  }
+  to {
+    filter: brightness(1);
+  }
+}
+
+.recbadge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--bg-raised);
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.recbadge[hidden] {
+  display: none;
+}
+
+.recbadge__dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--danger);
+  animation: rec-blink 1s steps(2, jump-none) infinite;
+}
+
+.recbadge.is-held .recbadge__dot {
+  background: var(--off);
+  animation: none;
+}
+
+@keyframes rec-blink {
+  50% {
+    opacity: 0.25;
+  }
+}
+
+.statusbar__text[data-link] {
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stage__screen.is-flash,
+  .stage__frame.is-flash,
+  .script-frame.is-flash {
+    animation-duration: 120ms;
+  }
+  .recbadge__dot {
+    animation: none;
+  }
+}

@@ -38,6 +38,7 @@ export const core = {
   fileStat: (path) => invoke("file_stat", { path }),
   fileReadBytes: async (path) => bytesOf(await invoke("file_read_bytes", { path })),
   fileWriteBytes: (path, bytes) => invoke("file_write_bytes", bytes, { headers: { "x-path": encodeURIComponent(path) } }),
+  fileAppendBytes: (path, bytes, first) => invoke("file_append_bytes", bytes, { headers: { "x-path": encodeURIComponent(path), "x-first": first ? "1" : "0" } }),
   romRead: async (path) => bytesOf(await invoke("rom_read", { path })),
   zipList: (path) => invoke("zip_list", { path }),
   zipExtract: (path, index, target, overwrite = false) => invoke("zip_extract", { path, index, target, overwrite }),

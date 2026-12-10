@@ -835,6 +835,38 @@ export function createScreenFilter(kit) {
     return c;
   }
 
+  function shot(src, outW, outH) {
+    const g = game();
+    if (!g || g.unsupported || !src) return null;
+    const ctx = { ...ctxOf(), compare: false, ff: false };
+    const chain = resolveChain(recOf().rec.look, ctx);
+    if (!chain || chainIsPlain(chain)) return null;
+    const out = make("canvas");
+    out.width = outW;
+    out.height = outH;
+    const g2 = out.getContext("2d");
+    g2.imageSmoothingEnabled = false;
+    if (ctx.cssOnly) {
+      const css = cssColorFilter(chain);
+      if (!css || !("filter" in g2)) return null;
+      g2.filter = css;
+      g2.drawImage(src, 0, 0, outW, outH);
+      return out;
+    }
+    if (!thumb.engine && !gl.failed) {
+      try {
+        thumb.engine = new FilterEngine(make("canvas"), { preserve: true });
+      } catch {
+        thumb.engine = null;
+      }
+    }
+    if (!thumb.engine) return null;
+    thumb.engine.setSource(src, src.width, src.height);
+    thumb.engine.render(chain, outW, outH, { ghostReset: true });
+    g2.drawImage(thumb.engine.canvas, 0, 0);
+    return out;
+  }
+
   function paintThumbs() {
     const tiles = panel?.querySelectorAll(".ptile__cv") ?? [];
     if (!tiles.length) return;
@@ -1303,6 +1335,7 @@ export function createScreenFilter(kit) {
     reload,
     settingsRows,
     buttonOn,
+    shot,
     radius: () => radiusNow,
     get isOpen() {
       return ui.open;

@@ -321,5 +321,13 @@
   "web.saveImport.corrupt": "the data is damaged",
   "web.saveImport.notSave": "not a save file",
   "web.saveImport.files": "{count} files",
-  "web.saveImport.adopted": "Continued the waiting save: {name}"
+  "web.saveImport.adopted": "Continued the waiting save: {name}",
+  "web.shot.saved": "Screenshot taken: {name}",
+  "web.shot.shared": "Screenshot saved",
+  "web.shot.cancel": "Screenshot not saved",
+  "web.shot.askShare": "Opens {name} in the share sheet. Tap \"Save Image\" to save it to Photos.",
+  "web.shot.share": "Share",
+  "web.quick.autoOnly": "Slot 9 is for auto save only",
+  "web.quick.savedKey": "Saved to {slot}",
+  "web.keys.modNo": "On the web, Ctrl, Alt and ⌘ can't be game keys (they are kept for app and browser shortcuts). Pick Shift or another key."
 }

@@ -114,6 +114,19 @@ const copyBuffer = (bytes) => {
   return out.buffer;
 };
 
+const SHOT_SIDE_MAX = 2048;
+const REC_CHUNK_MAX = 64 * 1024 * 1024;
+
+function imageOf(t) {
+  if (!t || !Number.isInteger(t.width) || !Number.isInteger(t.height) || !(t.data instanceof ArrayBuffer)) return null;
+  if (t.width < 1 || t.height < 1 || t.width > SHOT_SIDE_MAX || t.height > SHOT_SIDE_MAX || t.data.byteLength !== t.width * t.height * 4) return null;
+  try {
+    return new ImageData(new Uint8ClampedArray(t.data), t.width, t.height);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * ② 게임 하나. Player 가 부르는 것: saveData·takeSaveDirty·saveCapacity·canState·stateSave·stateLoad·reset·setInput·
  * setPaused·setSpeed·setVolume·rawKey·flush·dispose, 알림 onHalt·onStats·onChange(Player 가 채움)·onHostKey(화면이 채움).
@@ -472,7 +485,12 @@ export class ScriptHost {
       case "stateLoaded":
       case "flushed":
       case "pong":
+      case "shot":
         if (Number.isInteger(data.id)) this.answer(data);
+        break;
+      case "rec":
+        if (Number.isInteger(data.id)) this.answer(data);
+        else if (typeof data.op === "string") this.recFrom(data);
         break;
       case "chunkReq":
         if (!Number.isInteger(data.id)) return;
@@ -676,14 +694,31 @@ export class ScriptHost {
     if (!this.canState) return null;
     const data = await this.request("stateSave");
     if (data.error || !(data.bytes instanceof ArrayBuffer) || data.bytes.byteLength > STATE_MAX) throw new Error(data.error || "state");
-    const t = data.thumb;
-    this.thumb = null;
-    if (t && Number.isInteger(t.width) && Number.isInteger(t.height) && t.data instanceof ArrayBuffer && t.data.byteLength === t.width * t.height * 4 && t.width <= 1024 && t.height <= 1024) {
-      try {
-        this.thumb = new ImageData(new Uint8ClampedArray(t.data), t.width, t.height);
-      } catch {}
-    }
+    this.thumb = imageOf(data.thumb);
     return new Uint8Array(data.bytes);
+  }
+
+  async shot() {
+    if (!this.port || this.halted) return null;
+    const data = await this.request("shot");
+    return imageOf(data.thumb);
+  }
+
+  recStart(options) {
+    if (!this.port || this.halted) return Promise.reject(new Error("closed"));
+    return this.request("rec", { op: "start", ...options }).then((data) => {
+      if (data.error) throw new Error(data.error);
+      return data;
+    });
+  }
+
+  recStop() {
+    this.post({ type: "rec", op: "stop" });
+  }
+
+  recFrom(data) {
+    if (!this.onRec || (data.op === "data" && (!(data.bytes instanceof ArrayBuffer) || data.bytes.byteLength > REC_CHUNK_MAX))) return;
+    this.onRec?.({ op: data.op, bytes: data.bytes ?? null, frames: Number.isInteger(data.frames) ? data.frames : 0, text: String(data.text ?? "").slice(0, 300), first: data.first ? imageOf(data.first) : null, last: data.last ? imageOf(data.last) : null });
   }
 
   async stateLoad(bytes) {

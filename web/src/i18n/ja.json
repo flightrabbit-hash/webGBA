@@ -321,5 +321,13 @@
   "web.saveImport.corrupt": "データが壊れています",
   "web.saveImport.notSave": "セーブファイルではありません",
   "web.saveImport.files": "ファイル {count} 個",
-  "web.saveImport.adopted": "待っていたセーブを引き継ぎました: {name}"
+  "web.saveImport.adopted": "待っていたセーブを引き継ぎました: {name}",
+  "web.shot.saved": "スクリーンショットを撮りました: {name}",
+  "web.shot.shared": "スクリーンショットを保存しました",
+  "web.shot.cancel": "スクリーンショットは保存しませんでした",
+  "web.shot.askShare": "{name} を共有シートで開きます。「画像を保存」を押すと写真アプリに保存されます。",
+  "web.shot.share": "共有",
+  "web.quick.autoOnly": "9番はオートセーブ専用です",
+  "web.quick.savedKey": "{slot}に保存しました",
+  "web.keys.modNo": "Web版では Ctrl・Alt・⌘ をゲームキーに使えません(アプリとブラウザのショートカット用)。Shift か別のキーを選んでください。"
 }

@@ -6,6 +6,7 @@ const TOOL_ICONS = {
   btnSaves: () => "saves",
   btnQuit: () => "exit",
   btnPause: () => "pause",
+  btnShot: () => "camera",
   btnQuick: () => "quickslot",
   btnNet: () => "multiplayer",
   btnFast: (s) => (s.fast ? "fastForwardOn" : "fastForwardOff"),

@@ -102,7 +102,11 @@
           frames++;
           fireTick();
         }
-        fn(stamp);
+        try {
+          fn(stamp);
+        } finally {
+          afterFrame(stamp);
+        }
       }),
     });
   }
@@ -121,6 +125,7 @@
         report("error", error);
       }
     }
+    afterFrame(stamp);
   }
   W.requestAnimationFrame = function requestAnimationFrame(fn) {
     if (typeof fn !== "function") throw new TypeError("requestAnimationFrame: 함수가 아님");
@@ -169,6 +174,7 @@
   const NativeAC = W.AudioContext ?? W.webkitAudioContext ?? null;
   const contexts = new Set();
   const gains = new WeakMap();
+  const pres = new WeakMap();
   const pausedByUs = new Set();
   let unlocked = false;
   let tapTimer = 0;
@@ -192,9 +198,13 @@
         const gain = NativeAC.prototype.createGain.call(this);
         gain.gain.value = volume;
         gain.connect(real);
-        Object.defineProperty(gain, "maxChannelCount", { get: () => real.maxChannelCount });
+        const pre = NativeAC.prototype.createGain.call(this);
+        pre.connect(gain);
+        Object.defineProperty(pre, "maxChannelCount", { get: () => real.maxChannelCount });
         gains.set(this, gain);
+        pres.set(this, pre);
         contexts.add(this);
+        if (rec?.on && rec.audio?.own) recLink(this);
         this.addEventListener("statechange", checkTap);
         if (paused && this.state !== "closed") {
           pausedByUs.add(this);
@@ -203,7 +213,7 @@
         checkTap();
       }
       get destination() {
-        return gains.get(this);
+        return pres.get(this);
       }
       close() {
         contexts.delete(this);
@@ -586,8 +596,17 @@
         }
       }
       tap.hidden = true;
+      if (rec?.on) {
+        const cur = rec;
+        nativeClearTimeout(cur.pauseTimer);
+        cur.pauseTimer = nativeSetTimeout(() => paused && cur.mr.state === "recording" && cur.mr.pause(), 150);
+      }
       emit("pause");
     } else {
+      if (rec?.on) {
+        nativeClearTimeout(rec.pauseTimer);
+        if (rec.mr.state === "paused") rec.mr.resume();
+      }
       for (const ac of pausedByUs) if (ac.state !== "closed") NativeAC.prototype.resume.call(ac).catch(() => {});
       pausedByUs.clear();
       const waiting = [...rafHeld];
@@ -625,6 +644,202 @@
       return { width: w, height: h, data: data.buffer };
     } catch {
       return null;
+    }
+  }
+
+  const SHOT_WAIT_MS = 150;
+  const shotWait = [];
+  let rec = null;
+  function sendShot(id) {
+    const thumb = snapshot();
+    send({ type: "shot", id, thumb }, thumb ? [thumb.data] : []);
+  }
+  function afterFrame(stamp) {
+    if (shotWait.length) for (const item of shotWait.splice(0)) {
+      nativeClearTimeout(item.timer);
+      sendShot(item.id);
+    }
+    if (!rec?.on) return;
+    try {
+      recFrame(stamp);
+    } catch (error) {
+      report("warn", error);
+    }
+  }
+  function onShot(data) {
+    if (paused || !started) return sendShot(data.id);
+    const item = { id: data.id, timer: 0 };
+    item.timer = nativeSetTimeout(() => {
+      const at = shotWait.indexOf(item);
+      if (at < 0) return;
+      shotWait.splice(at, 1);
+      sendShot(item.id);
+    }, SHOT_WAIT_MS);
+    shotWait.push(item);
+  }
+  function recFrame(stamp) {
+    if (rec.stopping) return;
+    const w = canvas.width;
+    const h = canvas.height;
+    if (!w || !h) return;
+    rec.ctx.drawImage(canvas, 0, 0, w * rec.k, h * rec.k);
+    if (stamp === rec.stamp) return;
+    rec.stamp = stamp;
+    rec.track.requestFrame();
+    rec.frames++;
+    if (rec.edges) {
+      const shot = snapshot();
+      if (rec.frames === 1) rec.first = shot;
+      rec.last = shot;
+    }
+  }
+  function recKeep(ac, dest) {
+    const keep = ac.createConstantSource();
+    keep.offset.value = 0;
+    keep.connect(dest);
+    keep.start();
+    return keep;
+  }
+  function recAudio() {
+    for (const ac of contexts) {
+      if (ac.state === "closed") continue;
+      try {
+        const dest = ac.createMediaStreamDestination();
+        pres.get(ac).connect(dest);
+        return { ac, dest, keep: recKeep(ac, dest), track: dest.stream.getAudioTracks()[0] };
+      } catch {}
+    }
+    if (!NativeAC) return null;
+    try {
+      const ac = new NativeAC();
+      const dest = ac.createMediaStreamDestination();
+      return { ac, dest, keep: recKeep(ac, dest), track: dest.stream.getAudioTracks()[0], own: true, links: [] };
+    } catch {}
+    return null;
+  }
+  function recLink(game) {
+    const audio = rec.audio;
+    if (audio.links.length || game.state === "closed") return;
+    try {
+      const out = game.createMediaStreamDestination();
+      pres.get(game).connect(out);
+      const src = audio.ac.createMediaStreamSource(out.stream);
+      src.connect(audio.dest);
+      audio.links.push({ game, out, src });
+    } catch {}
+  }
+  function recUnlink(audio) {
+    try {
+      audio.keep.stop();
+      audio.keep.disconnect();
+      if (!audio.own) return pres.get(audio.ac)?.disconnect(audio.dest);
+      for (const link of audio.links) {
+        link.src.disconnect();
+        pres.get(link.game)?.disconnect(link.out);
+      }
+      audio.ac.close().catch(() => {});
+    } catch {}
+  }
+  const warmedRec = new Set();
+  let recStarting = false;
+  async function warmRec(mime) {
+    const video = String(mime).split(",")[0];
+    if (!video || warmedRec.has(video)) return;
+    const begin = now();
+    const c = document.createElement("canvas");
+    c.width = 64;
+    c.height = 64;
+    const x = c.getContext("2d", { alpha: false });
+    const stream = c.captureStream(0);
+    const track = stream.getVideoTracks()[0];
+    const mr = new MediaRecorder(stream, { mimeType: video });
+    let bytes = 0;
+    mr.ondataavailable = (event) => (bytes += event.data?.size ?? 0);
+    mr.start(100);
+    for (let i = 0; bytes < 1500 && now() - begin < 6000; i++) {
+      x.fillStyle = i % 2 ? "#000" : "#fff";
+      x.fillRect(0, 0, 64, 64);
+      track.requestFrame();
+      await new Promise((resolve) => {
+        const timer = nativeSetTimeout(resolve, 50);
+        nativeRaf(() => {
+          nativeClearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    const done = new Promise((resolve) => (mr.onstop = resolve));
+    mr.stop();
+    await Promise.race([done, new Promise((resolve) => nativeSetTimeout(resolve, 2000))]);
+    track.stop();
+    if (bytes >= 1500) warmedRec.add(video);
+  }
+  async function onRec(data) {
+    if (data.op === "stop") {
+      const cur = rec;
+      if (!cur?.on || cur.stopping) return;
+      cur.stopping = true;
+      nativeSetTimeout(() => cur.mr.state !== "inactive" && cur.mr.stop(), 150);
+      return;
+    }
+    if (data.op !== "start") return;
+    try {
+      if (rec?.on || recStarting) throw new Error("이미 녹화 중");
+      if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported(String(data.mime))) throw new Error("MediaRecorder 형식 없음");
+      recStarting = true;
+      try {
+        await warmRec(data.mime);
+      } finally {
+        recStarting = false;
+      }
+      const w = canvas.width;
+      const h = canvas.height;
+      if (!w || !h) throw new Error("화면 크기 없음");
+      const k = Math.max(1, Math.min(Number(data.scaleMax) || 4, Math.floor((Number(data.longMax) || 1280) / Math.max(w, h))));
+      const out = document.createElement("canvas");
+      out.width = (w * k + 1) & ~1;
+      out.height = (h * k + 1) & ~1;
+      const ctx = out.getContext("2d", { alpha: false });
+      ctx.imageSmoothingEnabled = false;
+      const stream = out.captureStream(0);
+      let audio = recAudio();
+      if (audio?.own) {
+        await Promise.race([audio.ac.resume().catch(() => {}), new Promise((resolve) => nativeSetTimeout(resolve, 300))]);
+        if (audio.ac.state !== "running") {
+          audio.ac.close().catch(() => {});
+          audio = null;
+        }
+      }
+      if (audio?.track) stream.addTrack(audio.track);
+      const mr = new MediaRecorder(stream, { mimeType: String(data.mime), videoBitsPerSecond: Number(data.vbps) || 0, audioBitsPerSecond: Number(data.abps) || 0 });
+      rec = { on: true, k, ctx, mr, audio, track: stream.getVideoTracks()[0], frames: 0, stamp: -1, edges: data.edges === true, first: null, last: null, chain: Promise.resolve() };
+      const cur = rec;
+      if (audio?.own) for (const game of contexts) recLink(game);
+      mr.ondataavailable = (event) => {
+        if (!event.data?.size) return;
+        cur.chain = cur.chain.then(async () => {
+          const bytes = await event.data.arrayBuffer();
+          send({ type: "rec", op: "data", bytes }, [bytes]);
+        });
+      };
+      mr.onstop = () => {
+        cur.chain.then(() => {
+          cur.on = false;
+          if (cur.audio) recUnlink(cur.audio);
+          const first = cur.first;
+          const last = cur.last;
+          const moving = [first?.data, last?.data].filter((b, i, all) => b && all.indexOf(b) === i);
+          send({ type: "rec", op: "end", frames: cur.frames, first, last }, moving);
+          if (rec === cur) rec = null;
+        });
+      };
+      mr.onerror = (event) => send({ type: "rec", op: "error", text: String(event?.error?.message ?? event?.error ?? "MediaRecorder") });
+      mr.start(Number(data.slice) || 1000);
+      recFrame(-2);
+      if (paused) mr.pause();
+      send({ type: "rec", id: data.id, ok: true, width: out.width, height: out.height, scale: k, audio: Boolean(audio?.track) });
+    } catch (error) {
+      send({ type: "rec", id: data.id, error: String(error?.message ?? error) });
     }
   }
 
@@ -1051,6 +1266,12 @@
         break;
       case "ping":
         send({ type: "pong", id: data.id });
+        break;
+      case "shot":
+        onShot(data);
+        break;
+      case "rec":
+        onRec(data);
         break;
       case "tick":
         pumpRaf();
