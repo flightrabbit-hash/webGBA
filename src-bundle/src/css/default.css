@@ -543,6 +543,33 @@ html.is-rail-collapsed .sidepanel {
   font-size: 11px;
 }
 
+.sidepanel__where {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: var(--btn-h-xs);
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.sidepanel__where .sidepanel__where-icon {
+  flex: none;
+  width: var(--glyph-xs);
+  height: var(--glyph-xs);
+  margin: 0;
+}
+
+.sidepanel__folder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sidepanel__list {
   flex: 1;
   min-height: 0;

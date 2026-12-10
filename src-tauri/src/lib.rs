@@ -46,12 +46,15 @@ impl AppState {
     }
 }
 
-/// 실행 인자의 열 파일. `[0]`(exe)과 플래그·없는 경로는 건너뛴다.
-fn launched_file(argv: &[String]) -> Option<String> {
+/// 실행 인자의 열 파일(전체 경로). `[0]`(exe)과 플래그·없는 경로는 건너뛴다.
+/// 상대 경로는 실행한 쪽의 작업 폴더 `cwd` 기준(두 번째 실행은 켜진 앱이 아니라 넘겨받은 `cwd`).
+fn launched_file(argv: &[String], cwd: &std::path::Path) -> Option<String> {
     argv.iter()
         .skip(1)
-        .find(|a| !a.starts_with('-') && std::path::Path::new(a).exists())
-        .cloned()
+        .filter(|a| !a.is_empty() && !a.starts_with('-'))
+        .filter_map(|a| std::path::absolute(cwd.join(a)).ok())
+        .find(|p| p.exists())
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 /// 창 위치를 기억한다(닫을 때).
@@ -176,9 +179,9 @@ pub fn run() {
     }
     tauri::Builder::default()
         // 두 번째 실행은 기존 창만 보이고, 넘겨받은 파일을 연다. 반드시 첫 번째로 등록한다.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             restore_main(app);
-            let file = launched_file(&argv);
+            let file = launched_file(&argv, std::path::Path::new(&cwd));
             logging::write("INFO", &format!("[앱] 두 번째 실행 → 켜진 창으로{}", file.as_deref().map(|f| format!(" · 파일 {f}")).unwrap_or_default()));
             if let Some(file) = file {
                 bridge::events::open_file(app, &file);
@@ -249,7 +252,7 @@ pub fn run() {
             assoc::ensure_on_start();
 
             app.manage(AppState {
-                launch_file: Mutex::new(launched_file(&std::env::args().collect::<Vec<_>>())),
+                launch_file: Mutex::new(launched_file(&std::env::args().collect::<Vec<_>>(), &std::env::current_dir().unwrap_or_default())),
             });
 
             let ini = settings::load();
@@ -264,4 +267,29 @@ pub fn run() {
                 logging::flush(true);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launched_file;
+
+    #[test]
+    fn launched_file_resolves_against_the_callers_folder() {
+        let root = std::env::temp_dir().join(format!("webgba-launch-{}", std::process::id()));
+        let app = root.join("webGBA");
+        let other = root.join("다른 폴더 롬");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(app.join("게임.gba"), b"root").unwrap();
+        std::fs::write(other.join("게임.gba"), b"other").unwrap();
+        let args = |a: &str| vec!["webgba.exe".to_string(), "--flag".to_string(), String::new(), a.to_string()];
+        let want = other.join("게임.gba").to_string_lossy().into_owned();
+        assert_eq!(launched_file(&args("게임.gba"), &other).as_deref(), Some(want.as_str()), "상대 경로 = 실행한 쪽 폴더(켜진 앱 폴더의 같은 이름 아님)");
+        assert_eq!(launched_file(&args(r".\게임.gba"), &other).as_deref(), Some(want.as_str()), "점 경로도 전체 경로로");
+        assert_eq!(launched_file(&args(r"..\다른 폴더 롬\게임.gba"), &app).as_deref(), Some(want.as_str()), "위 폴더 경로는 정리");
+        assert_eq!(launched_file(&args(&want), &app).as_deref(), Some(want.as_str()), "전체 경로는 그대로");
+        assert_eq!(launched_file(&args("없는.gba"), &other), None, "없는 파일");
+        assert_eq!(launched_file(&["webgba.exe".to_string(), String::new()], &other), None, "빈 인자는 폴더로 보지 않음");
+        std::fs::remove_dir_all(&root).ok();
+    }
 }

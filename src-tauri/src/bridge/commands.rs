@@ -342,15 +342,15 @@ pub struct FetchProgress {
     total: u64,
 }
 
-/// presigned 주소 → exe 폴더 `<name>.wgba`(같은 이름이 있으면 ` (2)`). 주소는 기록에 남기지 않는다(서명 포함).
+/// presigned 주소 → `dir`(같은 폴더 목록의 지금 폴더, 없으면 exe 폴더) `<name>.wgba`(같은 이름이 있으면 ` (2)`). 주소는 기록에 남기지 않는다(서명 포함).
 #[tauri::command]
-pub async fn admin_fetch(url: String, name: String, size: u64, on_progress: tauri::ipc::Channel<FetchProgress>) -> Result<String> {
+pub async fn admin_fetch(url: String, name: String, size: u64, dir: Option<String>, on_progress: tauri::ipc::Channel<FetchProgress>) -> Result<String> {
     let loopback = settings::load().use_develop_kit;
     offload(move || {
         let mut on = |done: u64, total: u64| {
             let _ = on_progress.send(FetchProgress { done, total });
         };
-        crate::admin_fetch::fetch(&url, &name, size, loopback, &mut on).map(|path| path.display().to_string())
+        crate::admin_fetch::fetch(&url, &name, size, dir.as_deref(), loopback, &mut on).map(|path| path.display().to_string())
     })
     .await
 }
