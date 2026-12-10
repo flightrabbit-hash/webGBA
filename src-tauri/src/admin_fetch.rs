@@ -1,4 +1,4 @@
-//! 관리자 모드 "롬 가져오기" — 서버가 발급한 몇 분짜리 주소(비공개 R2 presigned GET)에서 `.wgba`(`.wmba`·`.wapk` 도 같은 형식)를 받아 exe 폴더에 둔다.
+//! 관리자 모드 "롬 가져오기" — 서버가 발급한 몇 분짜리 주소(비공개 R2 presigned GET)에서 `.wgba`(`.wmba`·`.wapk` 도 같은 형식)를 받아 같은 폴더 목록의 지금 폴더(없으면 exe 폴더)에 둔다.
 //!
 //! 비공개 버킷의 CORS 는 웹 버전 출처만 허용하므로 웹뷰 `fetch` 대신 WinHTTP(Windows 내장, 새 크레이트 없음)로 받는다.
 //! 주소는 `https://<계정>.r2.cloudflarestorage.com/…` 만 받는다(개발 키트일 때만 루프백 http — 시험 서버).
@@ -75,6 +75,15 @@ pub fn safe_name(name: &str) -> Result<String> {
     let upper = clean.to_ascii_uppercase();
     let reserved = ["CON", "PRN", "AUX", "NUL"].contains(&upper.as_str()) || ((upper.starts_with("COM") || upper.starts_with("LPT")) && upper.len() == 4 && upper.as_bytes()[3].is_ascii_digit());
     Ok(if reserved { format!("_{clean}.{ext}") } else { format!("{clean}.{ext}") })
+}
+
+/// 받을 폴더 = 화면이 넘긴 폴더(같은 폴더 목록의 지금 폴더). 비었거나 전체 경로가 아니거나 없는 폴더면 exe 폴더.
+pub fn target_dir(dir: Option<&str>) -> PathBuf {
+    dir.map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute() && d.is_dir())
+        .unwrap_or_else(crate::ui::app_root)
 }
 
 /// 같은 이름이 있으면 `<이름> (2).<확장자>` … — 사용자 파일을 덮어쓰지 않는다.
@@ -180,11 +189,11 @@ mod net {
     }
 }
 
-/// 받아서 `<exe 폴더>/<이름>.wgba` 로 둔다(먼저 숨은 `.part` 에 받고, 크기·형식이 맞을 때만 이름을 바꿈). 반환 = 둔 경로.
-pub fn fetch(url: &str, name: &str, size: u64, loopback_ok: bool, on: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
+/// 받아서 `<dir>/<이름>.wgba` 로 둔다(`target_dir` — 지금 폴더, 없으면 exe 폴더. 먼저 숨은 `.part` 에 받고, 크기·형식이 맞을 때만 이름을 바꿈). 반환 = 둔 경로.
+pub fn fetch(url: &str, name: &str, size: u64, dir: Option<&str>, loopback_ok: bool, on: &mut dyn FnMut(u64, u64)) -> Result<PathBuf> {
     let target = parse_url(url, loopback_ok)?;
     let file_name = safe_name(name)?;
-    let dir = crate::ui::app_root();
+    let dir = target_dir(dir);
     let part = dir.join(format!(".{file_name}.part"));
     let mut out = OpenOptions::new().write(true).create(true).truncate(true).open(&part).map_err(io_at(&part))?;
     let got = net::get(&target, &mut out, on).and_then(|n| {
@@ -257,5 +266,22 @@ mod tests {
         assert_eq!(free_path(&dir, "m.wmba"), dir.join("m (2).wmba"));
         assert_eq!(free_path(&dir, "x.wmba"), dir.join("x.wmba"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn target_dir_is_the_current_folder_else_the_exe_folder() {
+        let dir = std::env::temp_dir().join(format!("webgba-admin-dir-{}", std::process::id())).join("다른 폴더 롬");
+        fs::create_dir_all(&dir).unwrap();
+        let given = dir.to_string_lossy().into_owned();
+        assert_eq!(target_dir(Some(&given)), dir, "지금 폴더(공백·한글)");
+        assert_eq!(target_dir(Some(&format!(" {given} "))), dir, "앞뒤 공백");
+        let exe = crate::ui::app_root();
+        assert_eq!(target_dir(None), exe, "폴더 없음 = exe 폴더");
+        assert_eq!(target_dir(Some("")), exe, "빈 값 = exe 폴더");
+        assert_eq!(target_dir(Some(&dir.join("없는 폴더").to_string_lossy())), exe, "없는 폴더 = exe 폴더");
+        assert_eq!(target_dir(Some("상대 폴더")), exe, "상대 경로 = exe 폴더");
+        fs::write(dir.join("a.gba"), b"x").unwrap();
+        assert_eq!(target_dir(Some(&dir.join("a.gba").to_string_lossy())), exe, "파일 = exe 폴더");
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 }

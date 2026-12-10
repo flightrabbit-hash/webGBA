@@ -39,6 +39,9 @@ const el = {
   panel: $("sidepanel"),
   panelTitle: $("sidepanel-title"),
   panelCount: $("sidepanel-count"),
+  panelWhere: $("sidepanel-where"),
+  panelFolder: $("sidepanel-folder"),
+  panelHome: $("sidepanel-home"),
   panelList: $("sidepanel-list"),
   stage: $("stage"),
   screen: $("screen"),
@@ -1011,6 +1014,8 @@ async function openPath(path, options = {}) {
   state.opening = true;
   state.openNotes = [];
   status(t("status.opening", { name: baseOf(path) }));
+  const chosen = path;
+  let opened = false;
   let made = null;
   try {
     if (ext === "zip") {
@@ -1049,8 +1054,8 @@ async function openPath(path, options = {}) {
     if (made?.note) status(join(made.note, el.status.textContent));
     if (state.openNotes.length) status(join(el.status.textContent, ...state.openNotes));
     await rememberRecent(path);
-    state.root = dirOf(path);
-    await loadRoot({ select: path });
+    opened = true;
+    await showFolderOf(path);
     syncControls();
     return true;
   } catch (error) {
@@ -1061,6 +1066,7 @@ async function openPath(path, options = {}) {
     return false;
   } finally {
     state.opening = false;
+    if (!opened && !state.game && (await exists(chosen))) await showFolderOf(chosen).catch(() => {});
   }
 }
 
@@ -1445,6 +1451,40 @@ async function loadRoot({ select = "" } = {}) {
   if (state.prefs.panel === "files") renderPanel();
 }
 
+async function showFolderOf(path) {
+  const dir = dirOf(path);
+  if (!dir) return;
+  state.root = dir;
+  await loadRoot({ select: path });
+}
+
+async function reloadList() {
+  if (state.prefs.panel === "files") await loadRoot({ select: panelItems()[state.selected] });
+  renderPanel();
+}
+
+const gameDir = () => state.root || state.info?.appDir || "";
+const folderName = (dir) => baseOf(dir) || dir;
+
+async function goHome() {
+  const home = state.info?.appDir;
+  if (!home || samePath(home, state.root)) return;
+  state.root = home;
+  await savePrefs({ lastDir: home });
+  await loadRoot({ select: state.game?.path ?? "" });
+  renderPanel();
+  core.log("INFO", `같은 폴더 목록 → 기본 폴더 ${home}`);
+}
+
+async function usableDir(dir) {
+  if (!dir) return false;
+  try {
+    return (await core.fileStat(dir)).isDir === true;
+  } catch {
+    return false;
+  }
+}
+
 function panelItems() {
   return state.prefs.panel === "favorites" ? favorites() : state.entries;
 }
@@ -1504,6 +1544,12 @@ function renderPanel() {
   if (!panel) return;
   const isFav = panel === "favorites";
   el.panelTitle.textContent = t(isFav ? "panel.favorites" : "panel.files");
+  el.panelWhere.hidden = isFav || !state.root;
+  if (!el.panelWhere.hidden) {
+    el.panelFolder.textContent = folderName(state.root);
+    el.panelFolder.title = t("panel.folder", { folder: folderName(state.root) });
+    el.panelHome.hidden = !state.info?.appDir || samePath(state.root, state.info.appDir);
+  }
   const items = labels(panelItems());
   el.panelCount.textContent = items.length ? t("panel.count", { count: items.length }) : "";
   el.panelList.replaceChildren();
@@ -1604,10 +1650,8 @@ el.panelList.addEventListener("keydown", (event) => {
   }
 });
 
-$("sidepanel-refresh").addEventListener("click", async () => {
-  if (state.prefs.panel === "files") await loadRoot({ select: panelItems()[state.selected] });
-  renderPanel();
-});
+$("sidepanel-refresh").addEventListener("click", reloadList);
+el.panelHome.addEventListener("click", goHome);
 
 /* ── 끌어 놓기(아비터 방식) ── */
 
@@ -2885,7 +2929,7 @@ async function offerPatches(path) {
   if (!matches.length) return null;
   const offers = await offersFor(list, index, matches);
   if (!offers.length) return null;
-  const have = await updater.games([...updatePaths(), ...(await packFilesIn(dirOf(path))), ...(state.info?.appDir ? await packFilesIn(state.info.appDir) : [])]);
+  const have = await updater.games([...favorites(), ...(state.prefs.recent ?? []), ...(await packFilesIn(dirOf(path)))]);
   for (const offer of offers) if (have.has(offer.id)) offer.exists = have.get(offer.id);
   const line = offers.map((offer) => `${offer.id} ${offer.version}${offer.exists ? `(있음 ${offer.exists.version})` : ""}`).join(", ");
   if (!el.layer.hidden) {
@@ -2975,7 +3019,7 @@ const admin = createAdminFlow({
   closeDialog: (value) => dialogDone?.(value),
   labels: { ok: "OK", cancel: "CANCEL", close: "CLOSE", get: "DOWNLOAD" },
   get listText() {
-    return t("admin.list.textExe");
+    return t("admin.list.textExe", { folder: folderName(gameDir()) });
   },
   allText: (count) => t("admin.emptyAllExe", { count }),
   groupsReady: () =>
@@ -3002,20 +3046,15 @@ const admin = createAdminFlow({
   notify: (text, level = "info") => status(text, level),
   changed: () => syncControls(),
   listed: (items) => updater.rememberList(items),
-  registeredIds: async () => {
-    let inApp = [];
-    try {
-      inApp = (await core.fileList(state.info.appDir)).filter((item) => !item.isDir && PACK_FILE_EXT.has(String(item.extension).toLowerCase())).map((item) => item.path);
-    } catch {}
-    return updater.ids([...updatePaths(), ...inApp]);
-  },
+  registeredIds: async () => updater.ids([...updatePaths(), ...(await packFilesIn(gameDir()))]),
   download: async (game, url, onFraction) => {
-    const path = await core.adminFetch(url, game.file, game.size, ({ done, total }) => onFraction(total ? done / total : 0));
+    const path = await core.adminFetch(url, game.file, game.size, gameDir(), ({ done, total }) => onFraction(total ? done / total : 0));
     if (!isFavorite(path)) await toggleFavorite(path, true, { quiet: true });
+    if (!state.root) state.root = dirOf(path);
     core.log("INFO", `롬 가져오기 → ${path}`);
   },
-  refresh: () => {
-    renderPanel();
+  refresh: async () => {
+    await reloadList();
     if (!el.start.hidden) renderStart();
   },
   lang: () => i18n.lang(),
@@ -3068,7 +3107,8 @@ async function boot() {
   webviewVersion().then((version) => journal.info("앱", `화면 준비 · WebView2 ${version} · CPU ${navigator.hardwareConcurrency ?? "?"}개 · 화면 ${screen.width}×${screen.height} 배율 ${devicePixelRatio} · 언어 ${i18n.lang()} · pauseWhenHidden ${Boolean(state.info.settings?.pauseWhenHidden)}`));
   if (state.prefs.panel === undefined) state.prefs.panel = "files";
   setMaximized(await win.isMaximized());
-  state.root = state.prefs.lastDir ?? "";
+  state.root = (await usableDir(state.prefs.lastDir)) ? state.prefs.lastDir : "";
+  if (state.prefs.lastDir && !state.root) core.log("INFO", `지난 폴더를 찾을 수 없어 같은 폴더 목록을 비움 ${state.prefs.lastDir}`);
   await loadRoot();
   showView("start");
   syncControls();

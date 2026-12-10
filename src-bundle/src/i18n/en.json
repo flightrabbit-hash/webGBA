@@ -54,6 +54,8 @@
 
   "panel.refresh": "Refresh list",
   "panel.files": "Games in the same folder",
+  "panel.folder": "Current folder: {folder}",
+  "panel.home": "Go to the default folder (webgba.exe folder)",
   "panel.favorites": "Favorites",
   "panel.count": "{count}",
   "panel.unfavorite": "Remove from favorites",
@@ -928,7 +930,7 @@
   "admin.group.show": "Show {group}",
   "admin.group.empty": "No games in this group.",
   "admin.list.text": "Only games not in the library are shown. The checked games are downloaded and added to the library.",
-  "admin.list.textExe": "Only games whose id is not in favorites, recent files, or the same folder are shown. The checked games are downloaded to the webgba.exe folder and added to favorites.",
+  "admin.list.textExe": "Only games whose id is not in favorites, recent files, or the “{folder}” folder are shown. The checked games are downloaded to the “{folder}” folder and added to favorites.",
   "admin.list.label": "ROMs to import",
   "admin.list.loading": "Getting the ROM list…",
   "admin.list.busy": "Downloading the checked ROMs…",

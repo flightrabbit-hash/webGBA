@@ -54,6 +54,8 @@
 
   "panel.refresh": "一覧を更新",
   "panel.files": "同じフォルダーのゲーム",
+  "panel.folder": "現在のフォルダー: {folder}",
+  "panel.home": "既定のフォルダー(webgba.exe のフォルダー)へ",
   "panel.favorites": "お気に入り",
   "panel.count": "{count}件",
   "panel.unfavorite": "お気に入りから外す",
@@ -928,7 +930,7 @@
   "admin.group.show": "{group}を表示",
   "admin.group.empty": "このグループにはゲームがありません。",
   "admin.list.text": "ライブラリにないゲームだけを表示します。チェックしたゲームをダウンロードしてライブラリに追加します。",
-  "admin.list.textExe": "同じゲームidがお気に入り・最近開いたファイル・同じフォルダにないゲームだけを表示します。チェックしたゲームを webgba.exe のフォルダにダウンロードし、お気に入りに追加します。",
+  "admin.list.textExe": "同じゲームidがお気に入り・最近開いたファイル・「{folder}」フォルダにないゲームだけを表示します。チェックしたゲームを「{folder}」フォルダにダウンロードし、お気に入りに追加します。",
   "admin.list.label": "取り込むROM",
   "admin.list.loading": "ROMリストを取得中…",
   "admin.list.busy": "チェックしたROMをダウンロード中…",
