@@ -81,7 +81,8 @@ export async function readEmbeddedRom(module) {
   return readRomPayload(new Uint8Array(found[found.length - 1]));
 }
 
-export async function readRomPayload(payload) {
+// verified = payload 이 목차의 조각 SHA-256 을 이미 거침(새 .wgba) → 풀린 롬 SHA-1 은 건너뜀(zlib 검사합 · 크기는 그대로). 옛 .wgba 는 SHA-1 이 유일한 확인이라 늘 봄.
+export async function readRomPayload(payload, { verified = false } = {}) {
   const bad = (why) => new Error(t("host.embedBad", { why }));
   if (payload.length < ROM_HEADER || String.fromCharCode(...payload.subarray(0, 4)) !== ROM_MAGIC) throw bad(t("host.embedWhyHeader"));
   const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
@@ -106,7 +107,7 @@ export async function readRomPayload(payload) {
     if (got !== size) throw bad(t("host.embedWhySize"));
   }
   if (rom.length !== size) throw bad(t("host.embedWhySize"));
-  if (hexOf(new Uint8Array(await crypto.subtle.digest("SHA-1", rom))) !== sha1) throw bad(t("host.embedWhySha1"));
+  if (!verified && hexOf(new Uint8Array(await crypto.subtle.digest("SHA-1", rom))) !== sha1) throw bad(t("host.embedWhySha1"));
   return { rom, sha1, packed };
 }
 

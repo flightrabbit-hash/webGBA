@@ -18,8 +18,10 @@ export const HOST_HAS = Object.freeze({ pointer: true, state: true, keyboard: tr
  * 망가졌거나 새 규격이면 WgbaError(code "newer" = 새 webGBA 필요).
  * 공용 코어 참조(규격 1.2)면 code = null · coreRef = { sha256, size, name } — 쓰기 전에 core-cache.js 의 fillCore 로 채운다.
  * codeSha256 = code 의 SHA-256(코어 캐시 키 — 담긴 code 를 캐시에 넣을 때).
+ * verifyContent: false = 묶인 code 를 푼 뒤 목차의 푼 내용 SHA-256 과 맞춰 보지 않음(게임 켜기 — 묶인 바이트 SHA-256 · zlib 검사합 · 푼 크기는
+ * 그대로 확인). script 는 codeSha256 이 코어 캐시 키라 늘 맞춰 본다.
  */
-export async function readWgba(bytes) {
+export async function readWgba(bytes, { verifyContent = true } = {}) {
   const toc = await readTocFrom(bytes);
   if (!toc) return null;
   if (toc.fileLen !== bytes.length) throw new WgbaError(`목차의 파일 길이 ${toc.fileLen} ≠ 실제 ${bytes.length}`, "length");
@@ -52,7 +54,7 @@ export async function readWgba(bytes) {
   const ce = entry("code");
   if (!ce || !isCodeKind(ce.kind)) throw new WgbaError("조각 code 가 없습니다", "code");
   const coreRef = ce.kind === KIND.coreRef ? readCoreRef(await stored(ce), ce) : null;
-  const code = coreRef ? null : ce.kind === KIND.packedCode ? await unpackCode(await stored(ce), ce) : await stored(ce);
+  const code = coreRef ? null : ce.kind === KIND.packedCode ? await unpackCode(await stored(ce), ce, { verify: verifyContent || manifest.runtime === "script" }) : await stored(ce);
   const codeSha256 = coreRef ? coreRef.sha256 : ce.kind === KIND.packedCode ? ce.content : ce.sha256;
   const re = entry("rom");
   let romPayload = null;
