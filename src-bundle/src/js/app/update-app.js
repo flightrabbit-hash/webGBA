@@ -1,4 +1,4 @@
-import { APP_EXE, appSource, fetchAppFile, loadApp, planApp } from "../core/app-update.js";
+import { APP_EXE, appSource, fetchAppUpdate, loadApp, planApp } from "../core/app-update.js";
 import { compareVersions } from "../core/wgba-format.js";
 import { indexMemory, readOverrides, sha256Hex } from "../core/wgba-update.js";
 import { updateErrorText } from "./update-pick.js";
@@ -72,8 +72,13 @@ export function createAppUpdater(d) {
     let got = 0;
     for (const [index, file] of plan.files.entries()) {
       const before = got;
-      const bytes = await fetchAppFile(file, { onProgress: (n) => paint("download", ((before + n) / total) * GAUGE_DOWNLOAD) });
-      got += file.get.size;
+      const { bytes, delta } = await fetchAppUpdate(file, {
+        onProgress: (n) => paint("download", ((before + n) / total) * GAUGE_DOWNLOAD),
+        readLocal: () => d.core.fileReadBytes(localPath(file.path)),
+        onFallback: (error) => d.log("WARN", `webGBA 업데이트 차분 사용 안 함(${file.path}): ${error?.code ?? error?.name ?? ""} ${error?.message ?? error} → 전체 파일`),
+      });
+      if (delta) d.log("INFO", `webGBA 업데이트 차분 적용 ${file.path} ${file.delta.get.size}바이트`);
+      got += (file.delta ?? file).get.size;
       await d.core.appUpdateStage(file.path, bytes, index === 0);
     }
     paint("install", GAUGE_DOWNLOAD);

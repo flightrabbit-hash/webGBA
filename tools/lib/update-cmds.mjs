@@ -854,9 +854,9 @@ export async function updateCommand(cmd, rest) {
     return feed({ dir: o["--dir"], key: o["--key"], wgba: o["--wgba"], patches: o["--patch"], olds: o["--old"], origs: o["--orig"], full: o["--full"] ?? null, notes: o["--notes"] ?? null, prev: o["--prev"] ?? null, time: o["--time"] ?? null, index: !o["--no-index"] });
   }
   if (cmd === "app") {
-    const o = parseList(rest, ["--dir", "--key", "--exe", "--notes", "--time"], ["--file"]);
+    const o = parseList(rest, ["--dir", "--key", "--exe", "--notes", "--time"], ["--file", "--old"]);
     if (!o["--dir"] || !o["--key"] || !o["--exe"] || o.positional.length) return -1;
-    return appPublish({ dir: o["--dir"], key: o["--key"], exe: o["--exe"], files: o["--file"], notes: o["--notes"] ?? null, index: !o["--no-index"], dryRun: Boolean(o["--dry-run"]), testId: Boolean(o["--test-id"]), time: o["--time"] ?? null });
+    return appPublish({ dir: o["--dir"], key: o["--key"], exe: o["--exe"], files: o["--file"], olds: o["--old"], notes: o["--notes"] ?? null, index: !o["--no-index"], dryRun: Boolean(o["--dry-run"]), testId: Boolean(o["--test-id"]), time: o["--time"] ?? null });
   }
   if (cmd === "index") {
     const o = parseList(rest, ["--root", "--key", "--time"]);

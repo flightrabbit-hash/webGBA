@@ -1,5 +1,6 @@
 import { inflate } from "../vendor/pako.js";
 import { VERSION_RE } from "./wgba-format.js";
+import { bpsApply } from "./wgbp.js";
 import { FEED_INDEX, FILE_MAX, fetchChecked, fetchFeed, fileRef, loadIndex, parseJson, sha256Hex, UpdateError, verifySigned } from "./wgba-update.js";
 
 export const APP_ID = "com.flightrabbit.webgba";
@@ -7,6 +8,17 @@ export const APP_FORMAT = 1;
 export const APP_PLATFORM = "windows-x64";
 export const APP_EXE = "webgba.exe";
 export const APP_FILES_MAX = 16;
+export const APP_DELTAS_MAX = 8;
+
+function readDeltas(list, base) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list.slice(0, APP_DELTAS_MAX)) {
+    const get = fileRef(item, base);
+    if (get && SHA256_RE.test(item.from ?? "") && !out.some((one) => one.from === item.from)) out.push({ from: item.from, get });
+  }
+  return out;
+}
 
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SEGMENT_RE = /^[A-Za-z0-9_-](?:[A-Za-z0-9._-]*[A-Za-z0-9_-])?$/;
@@ -33,7 +45,7 @@ export function readApp(signed, base) {
     const key = String(item?.path ?? "").toLowerCase();
     if (!appPathOk(item?.path) || seen.has(key) || !Number.isInteger(item.size) || item.size < 1 || item.size > FILE_MAX || !SHA256_RE.test(item.sha256 ?? "") || !get) throw bad("files");
     seen.add(key);
-    return { path: item.path, size: item.size, sha256: item.sha256, get };
+    return { path: item.path, size: item.size, sha256: item.sha256, get, deltas: readDeltas(item.deltas, base) };
   });
   if (!seen.has(APP_EXE)) throw bad("exe");
   const notes = signed.notes && typeof signed.notes === "object" && !Array.isArray(signed.notes) ? signed.notes : null;
@@ -79,8 +91,40 @@ export function loadApp(source, { fetchImpl = globalThis.fetch, timeout = 10000,
 }
 
 export function planApp(app, local) {
-  const files = app.files.filter((file) => local[file.path] !== file.sha256);
-  return { files, size: files.reduce((sum, file) => sum + file.get.size, 0) };
+  const files = app.files.filter((file) => local[file.path] !== file.sha256).map((file) => ({ ...file, delta: (file.deltas ?? []).find((one) => one.from === local[file.path]) ?? null }));
+  return { files, size: files.reduce((sum, file) => sum + (file.delta ?? file).get.size, 0) };
+}
+
+export async function fetchAppDelta(file, local, options = {}) {
+  if (!file.delta) throw new UpdateError("appFile", { why: "delta" });
+  const packed = await fetchChecked(file.delta.get, options);
+  let patch;
+  try {
+    patch = inflate(packed);
+  } catch {
+    throw new UpdateError("appFile", { why: "inflate" });
+  }
+  if (!local || (await sha256Hex(local)) !== file.delta.from) throw new UpdateError("appFile", { why: "source" });
+  let bytes;
+  try {
+    bytes = bpsApply(local, patch);
+  } catch {
+    throw new UpdateError("appFile", { why: "bps" });
+  }
+  if (bytes.length !== file.size || (await sha256Hex(bytes)) !== file.sha256) throw new UpdateError("appFile", { why: "hash" });
+  return bytes;
+}
+
+export async function fetchAppUpdate(file, { readLocal = null, onFallback = () => {}, ...options } = {}) {
+  if (file.delta && readLocal) {
+    try {
+      return { bytes: await fetchAppDelta(file, await readLocal(), options), delta: true };
+    } catch (error) {
+      if (error?.code === "cancelled") throw error;
+      onFallback(error);
+    }
+  }
+  return { bytes: await fetchAppFile(file, options), delta: false };
 }
 
 export async function fetchAppFile(file, options = {}) {
