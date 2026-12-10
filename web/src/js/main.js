@@ -1,6 +1,6 @@
 import { context } from "./bridge.js";
 import { bootHost, inspectModule, readEmbeddedRom, readRomPayload } from "./core/web-host.js";
-import { compileCode, gameInfo, pickText, problemText, readWgba, screenOf, supportProblem, wgbaErrorText } from "./core/wgba-read.js";
+import { afterIdle, checkContentLater, compileCode, gameInfo, pickText, problemText, readWgba, screenOf, supportProblem, wgbaErrorText } from "./core/wgba-read.js";
 import { bootScript } from "./core/script-host.js";
 import { androidOf, ID_RE, MOBILE_ROLES, nameOrder, resolveInput, romHeader, sha256Hex, updateAction, wasmSections } from "./core/wgba-format.js";
 import { KEYPAD_GAP, SIZES as PX_SIZES } from "./pixel-ui.js";
@@ -3020,7 +3020,27 @@ async function openWasm(meta, bytes, wgba, saving = null) {
   const save = await readGameSave(meta);
   const { host } = await bootHost({ module, rom: rom.bytes, save, log: hostLog, screen: wgba ? screenOf(wgba.manifest) : null });
   await startHosted(host, meta, wgba ? resolveInput(wgba.manifest) : null, { manifest: wgba?.manifest ?? null, build: wgba ? wgba.build : report.canNet ? await sha256Hex(bytes) : "" });
+  if (wgba?.contentUnchecked) laterContentCheck(meta, wgba);
   return meta.name;
+}
+
+// 켜기에서 건너뛴 푼 code SHA-256 을 게임이 돈 뒤 한가할 때 확인. 틀리면 손상 알림 · 실제 code 의 빌드 id(보관함 · 지금 게임 · 멀티 exact 키)로 바꿈.
+function laterContentCheck(meta, wgba) {
+  const key = store.romKey(meta.id);
+  const game = state.game;
+  afterIdle(() => checkContentLater(wgba))
+    .then(async (bad) => {
+      if (!bad) return;
+      logLine("WARN", `.wgba 목차의 푼 code SHA-256 이 실제 code 와 다릅니다 ${meta.name} — 빌드 id ${wgba.build.slice(0, 8)} → ${bad.build.slice(0, 8)}`);
+      // 그 사이 같은 항목에 다른 파일을 넣었으면 건드리지 않음
+      const record = meta.transient ? null : await store.meta(key).catch(() => null);
+      if (record?.build === wgba.build) await store.patch(key, { build: bad.build }).catch(() => {});
+      if (state.game !== game) return;
+      state.game.build = bad.build;
+      player.net?.rebuild?.(bad.build);
+      toast(wgbaErrorText({ code: "hash" }), "warn");
+    })
+    .catch((error) => logLine("WARN", `푼 code SHA-256 나중 확인 실패: ${reason(error)}`));
 }
 
 const patchNeed = (manifest) =>

@@ -19,7 +19,7 @@ export const HOST_HAS = Object.freeze({ pointer: true, state: true, keyboard: tr
  * 공용 코어 참조(규격 1.2)면 code = null · coreRef = { sha256, size, name } — 쓰기 전에 core-cache.js 의 fillCore 로 채운다.
  * codeSha256 = code 의 SHA-256(코어 캐시 키 — 담긴 code 를 캐시에 넣을 때).
  * verifyContent: false = 묶인 code 를 푼 뒤 목차의 푼 내용 SHA-256 과 맞춰 보지 않음(게임 켜기 — 묶인 바이트 SHA-256 · zlib 검사합 · 푼 크기는
- * 그대로 확인). script 는 codeSha256 이 코어 캐시 키라 늘 맞춰 본다.
+ * 그대로 확인). script 는 codeSha256 이 코어 캐시 키라 늘 맞춰 본다. 건너뛰었으면 contentUnchecked = true → 게임이 돈 뒤 checkContentLater.
  */
 export async function readWgba(bytes, { verifyContent = true } = {}) {
   const toc = await readTocFrom(bytes);
@@ -54,7 +54,8 @@ export async function readWgba(bytes, { verifyContent = true } = {}) {
   const ce = entry("code");
   if (!ce || !isCodeKind(ce.kind)) throw new WgbaError("조각 code 가 없습니다", "code");
   const coreRef = ce.kind === KIND.coreRef ? readCoreRef(await stored(ce), ce) : null;
-  const code = coreRef ? null : ce.kind === KIND.packedCode ? await unpackCode(await stored(ce), ce, { verify: verifyContent || manifest.runtime === "script" }) : await stored(ce);
+  const contentUnchecked = ce.kind === KIND.packedCode && !verifyContent && manifest.runtime !== "script";
+  const code = coreRef ? null : ce.kind === KIND.packedCode ? await unpackCode(await stored(ce), ce, { verify: !contentUnchecked }) : await stored(ce);
   const codeSha256 = coreRef ? coreRef.sha256 : ce.kind === KIND.packedCode ? ce.content : ce.sha256;
   const re = entry("rom");
   let romPayload = null;
@@ -88,7 +89,129 @@ export async function readWgba(bytes, { verifyContent = true } = {}) {
     if (!e || e.kind !== KIND.data) throw new WgbaError(`데이터 조각 ${name} 이 없습니다`, "data");
     return unpackChunk(await stored(e), e);
   };
-  return { toc, manifest, build: await buildId(toc), code, coreRef, codeSha256, romPayload, romSha1, images, js, chunk };
+  return { toc, manifest, build: await buildId(toc), code, coreRef, codeSha256, romPayload, romSha1, images, js, chunk, contentUnchecked };
+}
+
+/**
+ * verifyContent: false 로 읽은 묶인 code(contentUnchecked)의 푼 내용 SHA-256 을 나중에(게임이 돈 뒤) 맞춰 봄.
+ * null = 맞음 · 맞춰 볼 것 없음. 틀리면 { build } = 실제 code 로 셈한 빌드 id(목차의 틀린 값 대신 멀티 exact · 같은 빌드 판단에 씀).
+ */
+export async function checkContentLater(wgba, { idle = idleSlot } = {}) {
+  const ce = wgba?.contentUnchecked ? wgba.toc.entries.find((e) => e.name === "code") : null;
+  if (!ce || !wgba.code) return null;
+  const actual = await sha256Idle(wgba.code, { idle });
+  if (actual === ce.content) return null;
+  return { build: await buildId({ ...wgba.toc, entries: wgba.toc.entries.map((e) => (e === ce ? { ...e, content: actual } : e)) }) };
+}
+
+/** 한가한 틈 하나: requestIdleCallback 의 deadline(200ms 안에 틈이 없으면 남은 시간 0 으로 불림 → 64KB 한 조각만), 없으면(iOS Safari · node) 다음 작업 차례에 4ms 짜리. */
+const idleSlot = () =>
+  new Promise((resolve) => {
+    if (typeof globalThis.requestIdleCallback === "function") globalThis.requestIdleCallback(resolve, { timeout: 200 });
+    else
+      setTimeout(() => {
+        const t0 = performance.now();
+        resolve({ timeRemaining: () => Math.max(0, 4 - (performance.now() - t0)) });
+      }, 0);
+  });
+
+/** 게임 프레임을 막지 않게: delay 뒤 work 실행(work 안의 sha256Idle 이 한가한 틈마다 조금씩). */
+export const afterIdle = (work, { delay = 1500 } = {}) => new Promise((resolve, reject) => setTimeout(() => Promise.resolve().then(work).then(resolve, reject), delay));
+
+// SHA-256(FIPS 180-4) 을 64KB 씩 한가한 틈 안에서 — crypto.subtle.digest 는 76MB 를 한 번에 메인 스레드에서 돌려 x6 에서 0.5초 화면이 멈춤.
+const SHA_K = new Int32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+class Sha256 {
+  constructor() {
+    this.h = new Int32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+    this.w = new Int32Array(64);
+    this.tail = new Uint8Array(64);
+    this.tailLen = 0;
+    this.total = 0;
+  }
+
+  block(m, o) {
+    const w = this.w;
+    const H = this.h;
+    for (let i = 0; i < 16; i++, o += 4) w[i] = (m[o] << 24) | (m[o + 1] << 16) | (m[o + 2] << 8) | m[o + 3];
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15];
+      const y = w[i - 2];
+      w[i] = (w[i - 16] + (((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3)) + w[i - 7] + (((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10))) | 0;
+    }
+    let a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+    for (let i = 0; i < 64; i++) {
+      const t1 = (h + (((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))) + ((e & f) ^ (~e & g)) + SHA_K[i] + w[i]) | 0;
+      const t2 = ((((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      h = g;
+      g = f;
+      f = e;
+      e = (d + t1) | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) | 0;
+    }
+    H[0] = (H[0] + a) | 0;
+    H[1] = (H[1] + b) | 0;
+    H[2] = (H[2] + c) | 0;
+    H[3] = (H[3] + d) | 0;
+    H[4] = (H[4] + e) | 0;
+    H[5] = (H[5] + f) | 0;
+    H[6] = (H[6] + g) | 0;
+    H[7] = (H[7] + h) | 0;
+  }
+
+  update(m, start, end) {
+    this.total += end - start;
+    let p = start;
+    if (this.tailLen) {
+      const n = Math.min(64 - this.tailLen, end - p);
+      this.tail.set(m.subarray(p, p + n), this.tailLen);
+      this.tailLen += n;
+      p += n;
+      if (this.tailLen < 64) return;
+      this.block(this.tail, 0);
+      this.tailLen = 0;
+    }
+    for (; p + 64 <= end; p += 64) this.block(m, p);
+    if (p < end) {
+      this.tail.set(m.subarray(p, end), 0);
+      this.tailLen = end - p;
+    }
+  }
+
+  hex() {
+    const bits = this.total * 8;
+    const pad = new Uint8Array(((this.tailLen + 9 + 63) >> 6) << 6);
+    pad.set(this.tail.subarray(0, this.tailLen));
+    pad[this.tailLen] = 0x80;
+    const view = new DataView(pad.buffer);
+    view.setUint32(pad.length - 8, Math.floor(bits / 0x100000000));
+    view.setUint32(pad.length - 4, bits % 0x100000000);
+    for (let o = 0; o < pad.length; o += 64) this.block(pad, o);
+    return Array.from(this.h, (x) => (x >>> 0).toString(16).padStart(8, "0")).join("");
+  }
+}
+
+/** bytes 의 SHA-256(hex) — idle() 이 주는 틈(deadline)마다 남은 시간 안에서 64KB 씩, 틈이 없어도(timeout) 한 조각은 진행. */
+export async function sha256Idle(bytes, { idle = idleSlot, slice = 0x10000 } = {}) {
+  const sha = new Sha256();
+  let at = 0;
+  while (at < bytes.length) {
+    const deadline = await idle();
+    do {
+      const end = Math.min(at + slice, bytes.length);
+      sha.update(bytes, at, end);
+      at = end;
+    } while (at < bytes.length && deadline.timeRemaining() > 2);
+  }
+  return sha.hex();
 }
 
 /** code 조각 → 컴파일한 모듈(wasm 머리를 붙여서). 공용 코어 참조(code 없음)는 script 런타임만 — bootScript 가 채운다. */

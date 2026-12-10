@@ -1,6 +1,6 @@
 import { core, win, onCloseRequested, onMaximized, onOpenFile, onOsDrag, onOsFileDrop } from "../bridge.js";
 import { bootHost, inspectModule, readEmbeddedRom, readRomPayload, SCREEN_H, SCREEN_W } from "../core/web-host.js";
-import { compileCode, gameInfo, problemText, readWgba, screenOf, supportProblem, titleLine, wgbaErrorText } from "../core/wgba-read.js";
+import { afterIdle, checkContentLater, compileCode, gameInfo, problemText, readWgba, screenOf, supportProblem, titleLine, wgbaErrorText } from "../core/wgba-read.js";
 import { bootScript } from "../core/script-host.js";
 import { readPatch, sha1Hex, WgbpError } from "../core/wgbp.js";
 import { ZIP_MAX, zipFile, zipGames, zipName } from "../core/zip.js";
@@ -1298,11 +1298,26 @@ async function readPack(path) {
   const bytes = await core.fileReadBytes(path);
   if (!isWasmBytes(bytes)) throw new Error(t("status.notWasm", { name: baseOf(path) }));
   try {
-    return { bytes, wgba: await readWgba(bytes) };
+    return { bytes, wgba: await readWgba(bytes, { verifyContent: false }) };
   } catch (error) {
     core.log("WARN", `.wgba 목차·설명서를 읽지 못했습니다 ${path}: ${reason(error)}`);
     throw new Error(wgbaErrorText(error));
   }
+}
+
+// 켜기에서 건너뛴 푼 code SHA-256 을 게임이 돈 뒤 한가할 때 확인(웹 main.js 와 같은 규칙). 틀리면 손상 알림 · 실제 code 의 빌드 id(정보 화면 · 멀티 exact 키).
+function laterContentCheck(path, wgba) {
+  const game = state.game;
+  afterIdle(() => checkContentLater(wgba))
+    .then((bad) => {
+      if (!bad) return;
+      core.log("WARN", `.wgba 목차의 푼 code SHA-256 이 실제 code 와 다릅니다 ${path} — 빌드 id ${wgba.build.slice(0, 8)} → ${bad.build.slice(0, 8)}`);
+      if (!game || state.game !== game) return;
+      if (state.game.info) state.game.info = { ...state.game.info, build: bad.build };
+      player.net?.rebuild?.(bad.build);
+      status(wgbaErrorText({ code: "hash" }), "warn");
+    })
+    .catch((error) => core.log("WARN", `푼 code SHA-256 나중 확인 실패 ${path}: ${reason(error)}`));
 }
 
 async function openWasm(path, { preferPage = false, made = false } = {}) {
@@ -1315,16 +1330,11 @@ async function openWasm(path, { preferPage = false, made = false } = {}) {
   const info = wgba ? gameInfo(wgba) : null;
   const label = info ? titleLine(info, i18n.lang()) : "";
   if (wgba?.manifest.runtime === "script") return openScript(path, wgba, info, label, sha);
-  const located = await core.saveLocate(path);
-  const build = await core.webInspect(path, state.prefs.webRom || null, allowsNet(wgba));
-  if (build.movedFrom) {
-    const builds = { ...(state.prefs.webBuilds ?? {}) };
-    if (builds[build.movedFrom] && !builds[build.key]) {
-      builds[build.key] = builds[build.movedFrom];
-      await savePrefs({ webBuilds: builds });
-    }
-    core.log("INFO", `.wasm 때의 상태 슬롯을 이어받음 ${build.movedFrom} → ${build.key} (${path})`);
-  }
+  // 세이브 찾기 · 빌드 확인(Rust)은 컴파일 · 롬 풀기와 나란히 — 롬을 고르기 전에 기다림(웹 importGame parallel 과 같은 방식)
+  const locating = core.saveLocate(path);
+  const inspecting = core.webInspect(path, state.prefs.webRom || null, allowsNet(wgba));
+  locating.catch(() => {});
+  inspecting.catch(() => {});
   let module = null;
   try {
     module = await (wgba ? compileCode(wgba.code) : WebAssembly.compile(bytes));
@@ -1334,7 +1344,17 @@ async function openWasm(path, { preferPage = false, made = false } = {}) {
   const report = inspectModule(module);
   const unknownWhy = () => (report.unknown.length ? t("status.unknownImports", { list: `${report.unknown.slice(0, 3).join(", ")}${report.unknown.length > 3 ? " …" : ""}` }) : "");
   if (wgba && !report.usable) throw new Error(t("wgba.badImports", { why: unknownWhy() }));
-  const embedded = wgba ? (wgba.romPayload ? await readRomPayload(wgba.romPayload) : null) : await readEmbeddedRom(module);
+  const embedded = wgba ? (wgba.romPayload ? await readRomPayload(wgba.romPayload, { verified: true }) : null) : await readEmbeddedRom(module);
+  const located = await locating;
+  const build = await inspecting;
+  if (build.movedFrom) {
+    const builds = { ...(state.prefs.webBuilds ?? {}) };
+    if (builds[build.movedFrom] && !builds[build.key]) {
+      builds[build.key] = builds[build.movedFrom];
+      await savePrefs({ webBuilds: builds });
+    }
+    core.log("INFO", `.wasm 때의 상태 슬롯을 이어받음 ${build.movedFrom} → ${build.key} (${path})`);
+  }
   const romEmbedded = Boolean(embedded);
   // 롬 없는 ① 게임(설명서 rom.required: false)
   const romless = Boolean(wgba) && !romEmbedded && wgba.manifest.rom?.required === false;
@@ -1353,6 +1373,7 @@ async function openWasm(path, { preferPage = false, made = false } = {}) {
     await startHosted(host, { path, saveId: build.saveId, kind: "web", build, rom, romEmbedded, info, label, input: wgba ? resolveInput(wgba.manifest) : null, screen, net: { manifest: wgba?.manifest ?? null, build: wgba ? wgba.build : report.canNet ? await sha256Hex(bytes) : "" } });
     openedStatus(join(label || baseOf(path), romNote(rom), saveNote(hadSave, name)));
     await noteOpen(sha);
+    if (wgba?.contentUnchecked) laterContentCheck(path, wgba);
     return true;
   }
   module = null;
