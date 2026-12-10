@@ -1636,13 +1636,13 @@ webGBA 운영자용입니다(게임 제작자는 쓰지 않음). 대상 = webGBA
 | `version` | 새 버전 `x.y.z`. 지금 앱 버전보다 높을 때만 표시 |
 | `time` | 선택. 생성 시각(ISO 8601) |
 | `platform` | `windows-x64` |
-| `files` | 배열(16개까지). `{ "path", "size", "sha256", "get": { "url", "size", "sha256" } }` — `path` = exe 폴더 기준 상대 경로(영문·숫자·`._-` 조각, `bin/` 아래·상위 폴더·`.old`로 끝나는 이름 금지), `webgba.exe`(실행 중인 exe — 이름을 바꿨어도) 필수. `get` = zlib(RFC 1950)으로 압축한 파일(12.2와 같은 상대 주소 규칙) |
+| `files` | 배열(16개까지). `{ "path", "size", "sha256", "get": { "url", "size", "sha256" } }` — `path` = exe 폴더 기준 상대 경로(영문·숫자·`._-` 조각, `bin/` 아래·상위 폴더·`.old`로 끝나는 이름 금지), `webgba.exe`(실행 중인 exe — 이름을 바꿨어도) 필수. `get` = zlib(RFC 1950)으로 압축한 파일(12.2와 같은 상대 주소 규칙). 선택 `deltas` = 배열(8개까지) `{ "from", "url", "size", "sha256" }` — `from` = 바탕(옛) 파일 SHA-256, 받는 것 = 바탕 → 새 파일 BPS 패치를 zlib으로 압축한 파일(0.14.4 이하 앱은 읽지 않고 `get`을 받음) |
 | `notes` | 선택. 언어별 글(예약) |
 
-- 받기: 로컬 파일 SHA-256과 다른 파일만 → 받은 파일 크기·SHA-256 → 푼 파일 크기·SHA-256. `bin/core`의 코어는 exe 안에 들어 있어 새 exe가 시작할 때 교체합니다(사람이 바꿔 넣은 코어는 그대로).
+- 받기: 로컬 파일 SHA-256과 다른 파일만 → 받은 파일 크기·SHA-256 → 푼 파일 크기·SHA-256. 로컬 파일 SHA-256이 `deltas`의 `from`과 같으면 차분을 받아 로컬 파일에 BPS를 적용하고 결과 크기·SHA-256을 같은 값으로 확인합니다 — 받기·풀기·적용·확인 중 하나라도 실패하면 `get`(전체 파일)을 받습니다. `bin/core`의 코어는 exe 안에 들어 있어 새 exe가 시작할 때 교체합니다(사람이 바꿔 넣은 코어는 그대로).
 - 교체: exe 폴더의 `.webgba-update\`에 받은 파일 → 새 exe를 `--webgba-version`으로 실행해 출력 `webGBA <버전>`이 `version`과 같은지 확인 → 파일마다 현재 파일을 `<이름>.old`로, 받은 파일을 원래 이름으로(하나라도 실패하면 모두 되돌림) → 새 exe 실행(실패하면 되돌림) → 기존 앱 정상 종료. 새 exe는 기존 프로세스가 끝나기를 기다린 뒤 시작하고, 화면이 뜬 뒤 `.old`·`.webgba-update\`를 삭제합니다.
 - 유지: `bin/`(설정·로그·퀵슬롯·WebView 데이터)·게임 옆 `.sav`는 교체 대상이 아닙니다. exe 폴더에 기록할 수 없으면 업데이트하지 못합니다(안내만).
-- 발행: `wgba.mjs app` — exe를 `--webgba-version`으로 실행해 버전을 조회(이 기능이 없는 exe 거부), 시험 식별자로 빌드한 exe 거부(`--test-id`로만 허용), `--file`이 없으면 저장소 `LICENSE`·`THIRD_PARTY_NOTICES` 포함, 파일마다 `files/<압축 SHA-256>.z`, 이전 발행보다 낮은 버전·같은 버전인데 파일이 다른 경우 거부, 묶음에 `index.json`이 있으면 목록 재생성(`--no-index`로 끔). 올리기 순서 = 압축 파일 → `latest.json` → `index.json`.
+- 발행: `wgba.mjs app` — exe를 `--webgba-version`으로 실행해 버전을 조회(이 기능이 없는 exe 거부), 시험 식별자로 빌드한 exe 거부(`--test-id`로만 허용), `--file`이 없으면 저장소 `LICENSE`·`THIRD_PARTY_NOTICES` 포함, 파일마다 `files/<압축 SHA-256>.z`, 이전 `latest.json`의 파일(폴더 `files/`에 남은 `.z`)과 `--old <옛 exe>`로 차분 `files/<압축 SHA-256>.bps.z`(전체 `.z`의 90% 이상이면 싣지 않음, 같은 버전 다시 발행은 이전 `deltas` 유지), 이전 발행보다 낮은 버전·같은 버전인데 파일이 다른 경우 거부, 묶음에 `index.json`이 있으면 목록 재생성(`--no-index`로 끔). 올리기 순서 = 압축 파일 → `latest.json` → `index.json`.
 
 #### 12.7 부모 롬 패치 목록 `patches` (`.gba` 열기 · 가져오기 때 고르기 창)
 

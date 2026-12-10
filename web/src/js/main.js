@@ -6417,6 +6417,17 @@ function showUpdate(worker) {
   };
 }
 
+function usedFiles() {
+  const paths = new Set();
+  for (const entry of performance.getEntriesByType?.("resource") ?? []) {
+    try {
+      const url = new URL(entry.name);
+      if (url.origin === location.origin) paths.add(url.pathname);
+    } catch {}
+  }
+  return [...paths];
+}
+
 async function registerWorker() {
   if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
   if (BUILD.sw === false) {
@@ -6430,8 +6441,10 @@ async function registerWorker() {
     return;
   }
   try {
+    const first = !navigator.serviceWorker.controller;
     const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
     state.reg = reg;
+    if (first) navigator.serviceWorker.ready.then((ready) => ready.active?.postMessage({ keep: usedFiles() })).catch(() => {});
     const watch = (worker) => {
       if (!worker) return;
       worker.addEventListener("statechange", () => {
@@ -6810,9 +6823,12 @@ function showGate() {
 
 const BOOT_LIMIT_MS = 5000;
 
-function fontsReady() {
+const FONT_TEXT = { ko: " 가", ja: " あ漢" };
+
+function fontsReady(lang) {
   if (!document.fonts?.load) return Promise.resolve();
-  const loads = ["15px Galmuri14", "12px Galmuri11", "700 12px Galmuri11", "30px Galmuri14"].map((font) => document.fonts.load(font).catch(() => []));
+  const text = FONT_TEXT[lang] ?? " ";
+  const loads = ["15px Galmuri14", "12px Galmuri11", "700 12px Galmuri11", "30px Galmuri14"].map((font) => document.fonts.load(font, text).catch(() => []));
   return Promise.race([Promise.all(loads), new Promise((resolve) => setTimeout(resolve, BOOT_LIMIT_MS))]);
 }
 
@@ -6965,18 +6981,23 @@ function openUpdate(rom) {
 }
 
 async function boot() {
-  const fonts = fontsReady();
+  const fonts = fontsReady(i18n.known(state.prefs.lang) ? state.prefs.lang : "ko");
   const gated = !standalone() && !devBypass();
   let shown = () => {};
   if (!gated) updater.prepare({ ready: new Promise((resolve) => (shown = resolve)) });
   applyTheme(state.prefs.theme);
   await i18n.use(i18n.known(state.prefs.lang) ? state.prefs.lang : "ko");
-  document.fonts?.ready.then(() => {
+  const refreshText = () => {
     skin.refreshText();
     state.glyphCache?.clear();
     state.baselineCache?.clear();
     centerInk(document);
+  };
+  document.fonts?.ready.then(() => {
+    refreshText();
+    document.fonts.addEventListener?.("loadingdone", refreshText);
   });
+  document.addEventListener(i18n.CHANGED, (event) => fontsReady(event.detail?.lang));
   if (gated) {
     showGate();
     document.addEventListener(i18n.CHANGED, renderGate);

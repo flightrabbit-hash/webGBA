@@ -1,5 +1,5 @@
 import { deflate, inflate } from "../vendor/pako.js";
-import { bpsApply, concat, romPayloadFrom, sha1Bytes, sha1Hex } from "./wgbp.js";
+import { bpsApply, CODE_LEVEL, concat, packParts, romError, romPayloadFrom, sha1Bytes, sha1Hex } from "./wgbp.js";
 import { CATEGORY_RE, compareVersions, FEED_LOOPBACK_RE, feedUrlOk, GAME_GROUPS, ID_RE, keyOk, KIND, packedCodeEntry, readTocFrom, repackForm, unpackCode, unpackRom, VERSION_RE } from "./wgba-format.js";
 
 export { feedUrlOk, keyOk };
@@ -742,13 +742,38 @@ export async function applyDelta(source, delta, { onProgress = () => {} } = {}) 
     throw new UpdateError("deltaBad", { why: "bps" });
   }
   onProgress("patch", 1);
-  if (head.flags & DELTA_REBUILT) {
+  let packed = false;
+  if (head.flags & DELTA_REBUILT && head.flags & DELTA_CODE && head.romMethod !== 0 && head.prefixLen <= out.length) {
+    const rom = out.subarray(head.prefixLen);
+    const bad = romError(rom);
+    if (bad) throw bad;
+    let entry;
+    try {
+      entry = await packedCodeEntry(out);
+    } catch {
+      throw new UpdateError("deltaResult");
+    }
+    if (entry && entry.start + entry.size <= head.prefixLen) {
+      onProgress("pack", 0);
+      const code = { at: entry.start, size: entry.size, packed: entry.end - entry.start, level: CODE_LEVEL };
+      let parts;
+      try {
+        parts = await packParts({ bytes: out, code, rom, level: head.romLevel || 9, share: entry.size / (entry.size + rom.length), onProgress: (fraction) => onProgress("pack", fraction) });
+      } catch {
+        throw new UpdateError("deltaResult");
+      }
+      out = concat([out.subarray(0, code.at), parts.stored, out.subarray(code.at + code.size, head.prefixLen), parts.payload]);
+      packed = true;
+      onProgress("pack", 1);
+    }
+  }
+  if (!packed && head.flags & DELTA_REBUILT) {
     if (head.prefixLen > out.length) throw new UpdateError("deltaBad", { why: "prefix" });
     const rom = out.subarray(head.prefixLen);
     const payload = romPayloadFrom(rom, await sha1Bytes(rom), { store: head.romMethod === 0, level: head.romLevel || 9 });
     out = concat([out.subarray(0, head.prefixLen), payload]);
   }
-  if (head.flags & DELTA_CODE) {
+  if (!packed && head.flags & DELTA_CODE) {
     onProgress("pack", 0);
     try {
       out = await repackForm(out, { onProgress: (fraction) => onProgress("pack", fraction) });

@@ -114,17 +114,98 @@ export function deflateBytes(bytes, { level = PACK_LEVEL, onProgress = null } = 
   return onProgress ? deflateSteps(bytes, level, onProgress) : deflate(bytes, { level });
 }
 
-export function packCodeAt(bytes, { at, size, packed, level = CODE_LEVEL }, onProgress = null) {
+export function startDeflate(bytes, { level = PACK_LEVEL, onProgress = null } = {}) {
+  let worker = null;
+  const stop = () => {
+    worker?.terminate();
+    worker = null;
+  };
+  const here = () => {
+    stop();
+    return deflateBytes(bytes, { level, onProgress });
+  };
+  if (typeof Worker !== "function") return { done: Promise.resolve().then(here), stop };
+  try {
+    worker = new Worker(new URL("./deflate-worker.js", import.meta.url), { type: "module" });
+  } catch {
+    worker = null;
+    return { done: Promise.resolve().then(here), stop };
+  }
+  const done = new Promise((resolve, reject) => {
+    const fallback = () => {
+      try {
+        resolve(here());
+      } catch (error) {
+        reject(error);
+      }
+    };
+    worker.onmessage = (event) => {
+      const message = event.data ?? {};
+      if (message.type === "progress") return void onProgress?.(message.fraction);
+      stop();
+      if (message.type === "done") resolve(new Uint8Array(message.bytes, message.offset, message.length));
+      else fallback();
+    };
+    worker.onerror = (event) => {
+      event?.preventDefault?.();
+      fallback();
+    };
+    const copy = bytes.slice();
+    worker.postMessage({ bytes: copy.buffer, level, progress: Boolean(onProgress) }, [copy.buffer]);
+  });
+  return { done, stop };
+}
+
+function codeOk(bytes, { at, size, packed }) {
   if (!Number.isInteger(at) || !Number.isInteger(size) || !Number.isInteger(packed) || at < 0 || size < 1 || at + size > bytes.length) throw new WgbpError("patchCorrupt", { why: "code" });
+}
+
+export function packCodeAt(bytes, { at, size, packed, level = CODE_LEVEL }, onProgress = null) {
+  codeOk(bytes, { at, size, packed });
   const stored = deflateBytes(bytes.subarray(at, at + size), { level, onProgress });
   if (stored.length !== packed) throw new WgbpError("resultMismatch", { what: "code" });
   return concat([bytes.subarray(0, at), stored, bytes.subarray(at + size)]);
 }
 
-export function romPayloadFrom(rom, sha1, { store = false, level = PACK_LEVEL, onProgress = null, max = MAX_ROM_PAYLOAD } = {}) {
-  if (!rom.length) throw new WgbpError("romEmpty");
-  if (rom.length > max) throw new WgbpError("romTooBig", { size: rom.length });
-  const data = store ? rom : onProgress ? deflateSteps(rom, level, onProgress) : deflate(rom, { level });
+export function romError(rom, max = MAX_ROM_PAYLOAD) {
+  if (!rom.length) return new WgbpError("romEmpty");
+  if (rom.length > max) return new WgbpError("romTooBig", { size: rom.length });
+  return null;
+}
+
+export async function packParts({ bytes = null, code = null, rom, store = false, level = PACK_LEVEL, max = MAX_ROM_PAYLOAD, share = 0, onProgress = null }) {
+  if (code) codeOk(bytes, code);
+  const romBad = romError(rom, max);
+  let codePart = 0;
+  let romPart = 0;
+  const report = onProgress ? () => onProgress(share * codePart + (1 - share) * romPart) : null;
+  const task = romBad || store ? null : startDeflate(rom, { level, onProgress: report && ((value) => ((romPart = value), report())) });
+  let stored = null;
+  try {
+    if (code) {
+      stored = deflateBytes(bytes.subarray(code.at, code.at + code.size), { level: code.level === undefined ? CODE_LEVEL : code.level, onProgress: report && ((value) => ((codePart = value), report())) });
+      if (stored.length !== code.packed) throw new WgbpError("resultMismatch", { what: "code" });
+    }
+    if (romBad) throw romBad;
+  } catch (error) {
+    task?.stop();
+    throw error;
+  }
+  let sha1;
+  try {
+    sha1 = await sha1Bytes(rom);
+  } catch (error) {
+    task?.stop();
+    throw error;
+  }
+  const data = task ? await task.done : null;
+  return { stored, payload: romPayloadFrom(rom, sha1, { store, level, max, data }) };
+}
+
+export function romPayloadFrom(rom, sha1, { store = false, level = PACK_LEVEL, onProgress = null, max = MAX_ROM_PAYLOAD, data: packedData = null } = {}) {
+  const bad = romError(rom, max);
+  if (bad) throw bad;
+  const data = store ? rom : packedData ?? (onProgress ? deflateSteps(rom, level, onProgress) : deflate(rom, { level }));
   const head = new Uint8Array(ROM_HEADER);
   for (let i = 0; i < 4; i++) head[i] = ROM_MAGIC.charCodeAt(i);
   head[4] = ROM_HEADER & 0xff;
@@ -398,8 +479,9 @@ export async function buildGame(patch, rom, { onStep = async () => {}, onProgres
   onProgress("pack", 0);
   const code = manifest.format === PATCH_VERSION_CODE ? manifest.code : null;
   const share = code ? code.size / (code.size + bytes.length) : 0;
-  const packed = code ? packCodeAt(wasm, code, (value) => onProgress("pack", value * share)) : wasm;
-  const wgba = await packWgba(packed, bytes, { level: manifest.pack?.level ?? PACK_LEVEL, onProgress: (value) => onProgress("pack", share + value * (1 - share)) });
+  const { stored, payload } = await packParts({ bytes: wasm, code, rom: bytes, level: manifest.pack?.level ?? PACK_LEVEL, share, onProgress: (value) => onProgress("pack", value) });
+  const packed = code ? concat([wasm.subarray(0, code.at), stored, wasm.subarray(code.at + code.size)]) : wasm;
+  const wgba = concat([packed, customSection(ROM_SECTION, payload)]);
   const wgbaSha1 = await sha1Hex(wgba);
   return { wgba, base: found.base, entry: found.entry, sha1: wgbaSha1, same: wgbaSha1 === manifest.wgba.sha1 };
 }

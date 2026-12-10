@@ -423,7 +423,7 @@ const UPDATE_USAGE = [
   "        node tools/wgba.mjs keygen -o <저장소 밖 비밀 키.pem> [--force]",
   "        node tools/wgba.mjs diff <옛.wgba> <새.wgba> -o <패치.wgbd> [--orig <원작 롬>]… [--no-expand]",
   "        node tools/wgba.mjs feed --dir <발행 폴더> --key <비밀 키.pem> --wgba <새.wgba> [--patch <패치.wgbd>]… [--old <옛.wgba|폴더>]… [--orig <원작 롬>]… [--full <새.wgbp>] [--notes <글.json>] [--prev <latest.json>] [--no-index]",
-  "        node tools/wgba.mjs app --dir <발행 폴더 묶음>/com.flightrabbit.webgba --key <비밀 키.pem> --exe <webgba.exe> [--file <LICENSE 등>]… [--notes <글.json>] [--no-index] [--dry-run]",
+  "        node tools/wgba.mjs app --dir <발행 폴더 묶음>/com.flightrabbit.webgba --key <비밀 키.pem> --exe <webgba.exe> [--file <LICENSE 등>]… [--old <옛 webgba.exe>]… [--notes <글.json>] [--no-index] [--dry-run]   (차분 = 이전 latest.json 파일 · --old → files/<SHA-256>.bps.z, README 12.6)",
   "        node tools/wgba.mjs index --root <발행 폴더 묶음> --key <비밀 키.pem>",
   "        node tools/wgba.mjs verify <발행 폴더|묶음> (--pub <공개 키> | --key <비밀 키.pem>) [--wgba <옛.wgba>]…",
   "        node tools/wgba.mjs upload [<발행 폴더|묶음>] [--wgba|--wmba <새 게임 파일>]… [--groups <groups.json>] [--dry-run [--remote]]   (비공개 버킷 <확장자>/<id>/<버전>.<확장자> — .wgba = wgba/, .wmba = wmba/, 올린 뒤 같은 id 의 낮은 버전 삭제)",

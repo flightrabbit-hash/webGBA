@@ -19,7 +19,7 @@ const args = process.argv.slice(2);
 const noSW = args.includes("--no-sw"); // 테스트(LAN) 빌드: 서비스 워커 끔(캐시로 옛 빌드가 남지 않게)
 const out = path.resolve(args.find((a) => !a.startsWith("--")) ?? path.join(web, "dist"));
 
-const SHARED = ["app/player.js", "app/patch-loader.js", "app/zip-pick.js", "app/update-pick.js", "app/patch-pick.js", "core/patch-offer.js", "app/admin-ui.js", "core/admin.js", "core/wgba-update.js", "core/update-worker.js","app/net-window.js", "app/board-panel.js", "core/net/board.js", "core/net/lan.js", "core/net/ice.js","core/net/session.js", "core/net/net-host.js", "core/net/qr.js", "core/net/signal.js", "core/web-host.js", "core/gpu-bridge.js", "core/rom-kind.js", "core/wgbp.js", "core/zip.js", "core/wgba-format.js", "core/screen-filter.js", "core/filter-shaders.js", "app/screen-filter-ui.js", "core/wgba-read.js", "core/lang-text.js", "core/script-host.js", "core/core-cache.js", "core/runner.js", "core/text-input.js", "core/cheonjiin.js", "core/patch-worker.js", "shell/i18n.js", "shell/theme.js", "vendor/pako.js", "vendor/jsqr.js"];
+const SHARED = ["app/player.js", "app/patch-loader.js", "app/zip-pick.js", "app/update-pick.js", "app/patch-pick.js", "core/patch-offer.js", "app/admin-ui.js", "core/admin.js", "core/wgba-update.js", "core/update-worker.js", "core/deflate-worker.js", "app/net-window.js", "app/board-panel.js", "core/net/board.js", "core/net/lan.js", "core/net/ice.js","core/net/session.js", "core/net/net-host.js", "core/net/qr.js", "core/net/signal.js", "core/web-host.js", "core/gpu-bridge.js", "core/rom-kind.js", "core/wgbp.js", "core/zip.js", "core/wgba-format.js", "core/screen-filter.js", "core/filter-shaders.js", "app/screen-filter-ui.js", "core/wgba-read.js", "core/lang-text.js", "core/script-host.js", "core/core-cache.js", "core/runner.js", "core/text-input.js", "core/cheonjiin.js", "core/patch-worker.js", "shell/i18n.js", "shell/theme.js", "vendor/pako.js", "vendor/jsqr.js"];
 const LANGS = ["ko", "en", "ja"];
 const LICENSES = ["mgba-LICENSE.txt", "blip_buf-LICENSE.txt", "inih-LICENSE.txt", "pako-LICENSE.txt", "jsqr-LICENSE.txt"];
 
@@ -78,8 +78,13 @@ const slots = (text) => [...String(text).matchAll(/\{(\w+)\}/g)].map((m) => m[1]
 fs.rmSync(out, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 fs.mkdirSync(out, { recursive: true });
 
-copyTree(src, out, (file) => [path.join(src, "sw.js"), path.join(src, "i18n"), path.join(src, "splash")].includes(file));
+// 원본 글꼴(fonts/*.woff2)은 넣지 않는다 — 화면은 글자 영역별로 나눈 fonts/split/*(web/tools/font-split.py)만 쓴다.
+const wholeFont = (file) => path.dirname(file) === path.join(src, "fonts") && file.endsWith(".woff2");
+copyTree(src, out, (file) => [path.join(src, "sw.js"), path.join(src, "i18n"), path.join(src, "splash")].includes(file) || wholeFont(file));
 inlineSplash();
+for (const m of fs.readFileSync(path.join(out, "css", "web.css"), "utf8").matchAll(/url\("(\/[^"]+)"\)/g)) {
+  if (!fs.existsSync(path.join(out, m[1]))) fail(`web.css 가 쓰는 ${m[1]} 이(가) 없습니다(글꼴은 web/tools/font-split.py 로 다시 나눔)`);
+}
 for (const rel of SHARED) copy(path.join(app, "js", rel), path.join(out, "js", rel));
 const iconNames = new Set(ICON_NAMES);
 const iconUses = [
@@ -136,6 +141,8 @@ const contentHash = hashOf(listFiles(out));
 fs.writeFileSync(path.join(out, "js", "build-info.js"), `export const BUILD = ${JSON.stringify({ version, hash: contentHash, sw: !noSW })};\n`);
 
 let files;
+let lazy = [];
+let cacheNote = "";
 if (noSW) {
   // 테스트 빌드: 페이지는 SW 를 등록하지 않고(main registerWorker), sw.js 는 기존 SW 를 스스로 해제·캐시 삭제하는 스텁.
   // 이미 설치된 아이폰 SW 는 다음 로드에서 등록된 /sw.js 로 이 스텁을 받아 자폭 → 그 뒤로는 매 새로고침이 항상 최신.
@@ -150,13 +157,30 @@ self.addEventListener("activate", (e) => e.waitUntil((async () => {
   files = [];
 } else {
   // 서비스 워커가 파일마다 내용 해시를 알면 업데이트 때 해시가 같은 파일은 이전 캐시에서 복사하고 바뀐 파일만 받는다.
+  // 첫 방문에 미리 받지 않는 것(LAZY) = 쓸 때 받고 서비스 워커가 그때 캐시에 담는다(첫 방문에 이미 쓴 것은 페이지가 알려 담음 — main.js usedFiles):
+  // 휴대폰 스플래시 그림(plan.js 의 BASE · load("…") 만 미리 — 캐시에 없는 그림은 plan.js 가 meadow 로 대신), 설치 아이콘 512, QR 읽기 jsqr,
+  // 한국어 밖 번역 표(i18n.use 가 ko 를 늘 먼저 읽고, 못 받으면 ko), 가나 · 한자 글꼴 조각.
   const fileHash = (rel) => crypto.createHash("sha256").update(fs.readFileSync(path.join(out, rel))).digest("hex").slice(0, 16);
-  const precache = listFiles(out).filter((rel) => !rel.startsWith("licenses/") && !rel.endsWith(".txt"));
-  files = [["/", fileHash("index.html")], ...precache.map((rel) => [`/${rel}`, fileHash(rel)])];
+  const plan = fs.readFileSync(path.join(src, "splash", "plan.js"), "utf8");
+  const base = /const BASE = \[([^\]]*)\]/.exec(plan);
+  if (!base) fail("splash/plan.js 에서 BASE 를 찾지 못했습니다");
+  const splashFirst = new Set([...base[1].matchAll(/"([\w-]+)"/g), ...plan.matchAll(/\bload\("([\w-]+)"\)/g)].map((m) => `splash/${m[1]}.png`));
+  for (const rel of splashFirst) if (!fs.existsSync(path.join(out, rel))) fail(`미리 받을 스플래시 ${rel} 이(가) 없습니다`);
+  const later = (rel) =>
+    (rel.startsWith("splash/") && rel.endsWith(".png") && !splashFirst.has(rel)) ||
+    ["icons/icon-512.png", "icons/maskable-512.png", "js/vendor/jsqr.js"].includes(rel) ||
+    (rel.startsWith("i18n/") && rel !== "i18n/ko.json") ||
+    /^fonts\/split\/.+\.(?:kana|cjk)\.woff2$/.test(rel);
+  const offline = listFiles(out).filter((rel) => !rel.startsWith("licenses/") && !rel.endsWith(".txt"));
+  files = [["/", fileHash("index.html")], ...offline.filter((rel) => !later(rel)).map((rel) => [`/${rel}`, fileHash(rel)])];
+  lazy = offline.filter(later).map((rel) => [`/${rel}`, fileHash(rel)]);
+  const sizeOf = (list) => list.reduce((sum, [url]) => sum + fs.statSync(path.join(out, url === "/" ? "index.html" : url.slice(1))).size, 0);
+  cacheNote = `미리 받기 ${files.length}개 ${sizeOf(files)}바이트 · 쓸 때 받기 ${lazy.length}개 ${sizeOf(lazy)}바이트`;
   const sw = fs
     .readFileSync(path.join(src, "sw.js"), "utf8")
     .replace('"__WEBGBA_VERSION__"', JSON.stringify(`${version}-${contentHash}`))
-    .replace('["__WEBGBA_FILES__"]', JSON.stringify(files));
+    .replace('["__WEBGBA_FILES__"]', JSON.stringify(files))
+    .replace('["__WEBGBA_LAZY__"]', JSON.stringify(lazy));
   if (sw.includes("__WEBGBA_")) fail("sw.js 자리 표시를 채우지 못했습니다");
   fs.writeFileSync(path.join(out, "sw.js"), sw);
 }
@@ -167,4 +191,4 @@ if (result.problems.length) fail(`롬 없음 검사:\n  ${result.problems.join("
 if (result.big.length) fail(`1MB 넘는 파일: ${result.big.join(", ")}`);
 
 console.log(`웹 빌드 ${version}-${contentHash}${noSW ? " (SW 끔·테스트)" : ""} → ${path.relative(root, out) || out}`);
-console.log(`파일 ${all.length}개 · ${result.bytesTotal}바이트 · ${noSW ? "서비스 워커 없음(자폭 스텁)" : `오프라인 캐시 ${files.length}개`} · 롬 없음 검사 통과`);
+console.log(`파일 ${all.length}개 · ${result.bytesTotal}바이트 · ${noSW ? "서비스 워커 없음(자폭 스텁)" : `오프라인 캐시 ${cacheNote}`} · 롬 없음 검사 통과`);
