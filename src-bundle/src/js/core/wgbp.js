@@ -114,9 +114,13 @@ export function deflateBytes(bytes, { level = PACK_LEVEL, onProgress = null } = 
   return onProgress ? deflateSteps(bytes, level, onProgress) : deflate(bytes, { level });
 }
 
+const READY_MS = 3000;
+
 export function startDeflate(bytes, { level = PACK_LEVEL, onProgress = null } = {}) {
   let worker = null;
+  let wait = 0;
   const stop = () => {
+    clearTimeout(wait);
     worker?.terminate();
     worker = null;
   };
@@ -124,15 +128,20 @@ export function startDeflate(bytes, { level = PACK_LEVEL, onProgress = null } = 
     stop();
     return deflateBytes(bytes, { level, onProgress });
   };
-  if (typeof Worker !== "function") return { done: Promise.resolve().then(here), stop };
+  const now = () => ({ ready: Promise.resolve(), done: Promise.resolve().then(here), stop });
+  if (typeof Worker !== "function") return now();
   try {
     worker = new Worker(new URL("./deflate-worker.js", import.meta.url), { type: "module" });
   } catch {
     worker = null;
-    return { done: Promise.resolve().then(here), stop };
+    return now();
   }
+  let markReady;
+  const ready = new Promise((resolve) => (markReady = resolve));
+  wait = setTimeout(() => markReady(), READY_MS);
   const done = new Promise((resolve, reject) => {
     const fallback = () => {
+      markReady();
       try {
         resolve(here());
       } catch (error) {
@@ -141,19 +150,23 @@ export function startDeflate(bytes, { level = PACK_LEVEL, onProgress = null } = 
     };
     worker.onmessage = (event) => {
       const message = event.data ?? {};
+      if (message.type === "ready") return void (clearTimeout(wait), markReady());
       if (message.type === "progress") return void onProgress?.(message.fraction);
+      clearTimeout(wait);
+      markReady();
       stop();
       if (message.type === "done") resolve(new Uint8Array(message.bytes, message.offset, message.length));
       else fallback();
     };
     worker.onerror = (event) => {
       event?.preventDefault?.();
+      clearTimeout(wait);
       fallback();
     };
     const copy = bytes.slice();
     worker.postMessage({ bytes: copy.buffer, level, progress: Boolean(onProgress) }, [copy.buffer]);
   });
-  return { done, stop };
+  return { ready, done, stop };
 }
 
 function codeOk(bytes, { at, size, packed }) {
@@ -183,6 +196,7 @@ export async function packParts({ bytes = null, code = null, rom, store = false,
   let stored = null;
   try {
     if (code) {
+      await task?.ready;
       stored = deflateBytes(bytes.subarray(code.at, code.at + code.size), { level: code.level === undefined ? CODE_LEVEL : code.level, onProgress: report && ((value) => ((codePart = value), report())) });
       if (stored.length !== code.packed) throw new WgbpError("resultMismatch", { what: "code" });
     }

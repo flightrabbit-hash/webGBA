@@ -18,3 +18,5 @@ self.onmessage = (event) => {
     self.postMessage({ type: "error", message: String(error?.message ?? error) });
   }
 };
+
+self.postMessage({ type: "ready" });
