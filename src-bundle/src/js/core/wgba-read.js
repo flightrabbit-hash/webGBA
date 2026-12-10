@@ -96,12 +96,66 @@ export async function readWgba(bytes, { verifyContent = true } = {}) {
  * verifyContent: false 로 읽은 묶인 code(contentUnchecked)의 푼 내용 SHA-256 을 나중에(게임이 돈 뒤) 맞춰 봄.
  * null = 맞음 · 맞춰 볼 것 없음. 틀리면 { build } = 실제 code 로 셈한 빌드 id(목차의 틀린 값 대신 멀티 exact · 같은 빌드 판단에 씀).
  */
-export async function checkContentLater(wgba, { idle = idleSlot } = {}) {
+export async function checkContentLater(wgba, { idle = idleSlot, worker = sha256Worker } = {}) {
   const ce = wgba?.contentUnchecked ? wgba.toc.entries.find((e) => e.name === "code") : null;
   if (!ce || !wgba.code) return null;
-  const actual = await sha256Idle(wgba.code, { idle });
+  // 워커(다른 스레드 · 내장 digest)가 먼저 — 게임 프레임과 CPU 를 나누지 않음. 못 쓰면 본 스레드에서 한가한 틈마다 나눠 셈.
+  const done = worker ? await worker(wgba.code) : null;
+  if (done?.bytes) wgba.code = done.bytes;
+  const actual = done?.hex ?? (await sha256Idle(wgba.code, { idle }));
   if (actual === ce.content) return null;
   return { build: await buildId({ ...wgba.toc, entries: wgba.toc.entries.map((e) => (e === ce ? { ...e, content: actual } : e)) }) };
+}
+
+/**
+ * bytes 의 SHA-256 을 워커(hash-worker.js)에서: 버퍼를 넘기고(전송 · 복사 없음 — 그동안 bytes 는 비어 보임) 끝나면 되돌려 받음.
+ * { hex, bytes }(bytes = 되돌려 받은 새 보기) · { hex: null, bytes }(워커 안 digest 실패 → 부른 쪽이 나눠 셈) ·
+ * null(워커 없음 · 막힘 · 워커에 crypto.subtle 없음 · ready 가 wait 안에 안 옴 — 버퍼는 넘기지 않았음).
+ * 넘긴 뒤 워커가 죽거나 limit 안에 안 끝나면 버퍼를 잃으므로 거부(부른 쪽은 「확인 실패」 기록).
+ */
+export function sha256Worker(bytes, { url = new URL("./hash-worker.js", import.meta.url), make = typeof globalThis.Worker === "function" ? (u) => new Worker(u) : null, wait = 5000, limit = 120000 } = {}) {
+  if (!make) return Promise.resolve(null);
+  const offset = bytes.byteOffset; // 넘기면 bytes 가 비므로 미리
+  const length = bytes.byteLength;
+  return new Promise((resolve, reject) => {
+    let worker = null;
+    let sent = false;
+    let timer = 0;
+    const end = (fn, value) => {
+      clearTimeout(timer);
+      worker?.terminate();
+      fn(value);
+    };
+    try {
+      worker = make(url);
+    } catch {
+      return resolve(null);
+    }
+    timer = setTimeout(() => end(resolve, null), wait); // ready 기다림(넘기면 limit 타이머로 바뀜)
+    worker.onerror = (event) => {
+      event?.preventDefault?.();
+      if (sent) end(reject, new Error(`해시 워커 오류: ${event?.message ?? ""}`));
+      else end(resolve, null);
+    };
+    worker.onmessage = ({ data }) => {
+      if (!sent && data?.ready) {
+        if (!data.subtle) return end(resolve, null);
+        try {
+          worker.postMessage({ buffer: bytes.buffer, offset, length }, [bytes.buffer]);
+        } catch {
+          return end(resolve, null);
+        }
+        sent = true;
+        clearTimeout(timer);
+        timer = setTimeout(() => end(reject, new Error(`해시 워커가 ${limit / 1000}초 안에 끝나지 않음`)), limit);
+        return;
+      }
+      if (!sent) return;
+      const back = data?.buffer ? new Uint8Array(data.buffer, offset, length) : null;
+      if (!back) return end(reject, new Error(`해시 워커가 버퍼를 돌려주지 않음: ${data?.error ?? ""}`));
+      end(resolve, { hex: typeof data.hex === "string" ? data.hex : null, bytes: back });
+    };
+  });
 }
 
 /** 한가한 틈 하나: requestIdleCallback 의 deadline(200ms 안에 틈이 없으면 남은 시간 0 으로 불림 → 64KB 한 조각만), 없으면(iOS Safari · node) 다음 작업 차례에 4ms 짜리. */
@@ -115,10 +169,10 @@ const idleSlot = () =>
       }, 0);
   });
 
-/** 게임 프레임을 막지 않게: delay 뒤 work 실행(work 안의 sha256Idle 이 한가한 틈마다 조금씩). */
+/** 게임이 자리 잡은 뒤(delay) work 실행 — work 안에서 워커(sha256Worker), 못 쓰면 sha256Idle 이 한가한 틈마다 조금씩. */
 export const afterIdle = (work, { delay = 1500 } = {}) => new Promise((resolve, reject) => setTimeout(() => Promise.resolve().then(work).then(resolve, reject), delay));
 
-// SHA-256(FIPS 180-4) 을 64KB 씩 한가한 틈 안에서 — crypto.subtle.digest 는 76MB 를 한 번에 메인 스레드에서 돌려 x6 에서 0.5초 화면이 멈춤.
+// 워커를 못 쓸 때: SHA-256(FIPS 180-4) 을 64KB 씩 한가한 틈 안에서 — 본 스레드 crypto.subtle.digest 는 76MB 를 한 번에 돌려 x6 에서 0.5초 화면이 멈춤.
 const SHA_K = new Int32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
   0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
