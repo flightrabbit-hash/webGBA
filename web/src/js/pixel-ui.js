@@ -658,6 +658,33 @@ function buttonRoles(prefix, state) {
   return { face: p, hi: p + 'Hi', lo: p + 'Lo', side: p + 'Side', ink: p + 'Ink', outline: 'outline', shadow: 'shadow' };
 }
 
+// 누름 면 한 단계 어둡게(12-14 UI 다듬기): 면 색 묶음을 한 칸씩 내린다(밝은 줄 → 면, 면 → 아래 음영, 음영 → 옆면).
+// 글자 · 아이콘 · 외곽선 · 옆면은 그대로. 글자를 찍은 뒤에 부른다(글자 자리 계산은 눌리지 않은 면 역할로).
+function pressDark(art, roles) {
+  const to = new Map([[art.idx(roles.hi), art.idx(roles.face)], [art.idx(roles.face), art.idx(roles.lo)], [art.idx(roles.lo), art.idx(roles.side)]]);
+  for (let i = 0; i < art.px.length; i++) { const v = to.get(art.px[i]); if (v !== undefined) art.px[i] = v; }
+}
+
+// A · B 음영 1칸 더: 면 오른쪽 아래(면 무게중심에서 x + y 로 6칸 넘게)에서 바로 오른쪽 · 아래가 음영인 면 칸을 음영으로.
+function deepShade(art, roles) {
+  const F = art.idx(roles.face), S = art.idx(roles.lo), src = art.px.slice(), W = art.w, H = art.h;
+  let sx = 0, sy = 0, n = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (src[y * W + x] === F) { sx += x; sy += y; n++; }
+  if (!n) return;
+  const cx = sx / n, cy = sy / n;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const i = y * W + x;
+    if (src[i] !== F || (x - cx) + (y - cy) <= 6) continue;
+    if ((x + 1 < W && src[i + 1] === S) || (y + 1 < H && src[i + W] === S)) art.px[i] = S;
+  }
+}
+
+// 효과(fx/) 자리: 면 가운데(아트 칸, 정수)와 면 상자 반폭 · 반높이. 둥근 사각형 = 외곽선 안쪽 면 전체, 눌리면 1칸 아래.
+function faceFx(W, H, pressed) {
+  const hw = (W - 2) / 2, hh = (H - 1) / 2;
+  return { origin: [1 + Math.floor(hw), 1 + Math.floor(hh) + (pressed ? 1 : 0)], box: [hw, hh] };
+}
+
 function finish(kind, art, scale, pal, extra) {
   const canvas = artToCanvas(art, pal, scale);
   return { kind, canvas, width: canvas.width, height: canvas.height, scale, art: { w: art.w, h: art.h }, _art: art, ...extra };
@@ -718,6 +745,17 @@ const DPAD_MARKS = (() => {
   }
   return m;
 })();
+// 화살표 칸(가운데 홈 제외) — 누른 쪽 팔의 화살표만 A · B 색(ab)으로 켠다(12-14 UI 다듬기).
+const DPAD_ARROWS = (() => {
+  const s = new Set();
+  for (let k = 0; k < 3; k++) for (let d = -k; d <= k; d++) for (const [x, y] of [[16 + d, 3 + k], [16 + d, 29 - k], [3 + k, 16 + d], [29 - k, 16 + d]]) s.add(y * 33 + x);
+  return s;
+})();
+// 팔마다 효과(fx/) 자리: 면 빛 · 뗄 때 반짝임의 가운데 · 반폭 · 반높이(아트 칸).
+const DPAD_FX = {
+  up: { origin: [16, 6], box: [4.5, 5.5] }, right: { origin: [26, 16], box: [5.5, 4.5] },
+  down: { origin: [16, 26], box: [4.5, 5.5] }, left: { origin: [6, 16], box: [5.5, 4.5] },
+};
 
 /**
  * 방향 패드.
@@ -751,12 +789,13 @@ export function renderDpad({ pressed = 'none', state = 'normal', scale = 1, pale
       roles, pressedShade: !all,
       decor: (x, y) => {
         const d = DPAD_MARKS.get(y * 33 + x);
+        if (d && !all && DPAD_ARROWS.has(y * 33 + x) && pr.includes(dpadRegion(x, y))) return 'ab';
         return d ? roles[d] : null;
       },
     });
     const r = (x, y, w, h) => ({ x: x * s, y: y * s, w: w * s, h: h * s });
     return finish('dpad', art, s, palette, {
-      state, pressed: pr, faceBox,
+      state, pressed: pr, faceBox, fx: DPAD_FX,
       hit: r(0, 0, W, H + GAME_DEPTH),
       regions: { up: r(11, 0, 11, 11), down: r(11, 22, 11, 11), left: r(0, 11, 11, 11), right: r(22, 11, 11, 11), center: r(11, 11, 11, 11) },
       inside: cross, depth: GAME_DEPTH,
@@ -764,13 +803,16 @@ export function renderDpad({ pressed = 'none', state = 'normal', scale = 1, pale
   });
 }
 
-/** 둥근 A·B 버튼(C·D 도 같은 모양, 색만 cd 계열 — 면·빛·옆면·글자 모두). */
-export function renderRoundButton({ label = 'A', text = '', state = 'normal', scale = 1, palette } = {}) {
+/**
+ * 둥근 A·B 버튼(C·D 도 같은 모양, 색만 cd 계열 — 면·빛·옆면·글자 모두).
+ * refine(12-14 UI 다듬기) = 면 오른쪽 아래 음영 1칸 더 · 누르면 면 한 단계 어둡게 · 효과 자리(fx).
+ */
+export function renderRoundButton({ label = 'A', text = '', state = 'normal', scale = 1, palette, refine = false } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const shown = text && text !== label ? String(text) : '';
-  return cached(palette, `round|${label}|${shown ? `${shown}|${rasterGen}` : ''}|${st}|${s}`, () => {
+  return cached(palette, `round|${label}|${shown ? `${shown}|${rasterGen}` : ''}|${st}|${s}${refine ? '|r' : ''}`, () => {
     const D = 23;
     const inside = circleInside(D);
     const roles = buttonRoles(label === 'C' || label === 'D' ? 'cd' : 'ab', st);
@@ -781,8 +823,11 @@ export function renderRoundButton({ label = 'A', text = '', state = 'normal', sc
       decor: (x, y) => (st !== 'disabled' && gloss.has(y * D + x) ? roles.hi : null),
     });
     const { ink, fine } = stampLabel(art, faceBox, shown, BIG[label], roles, [BIG, SMALL], s);
+    if (refine && st !== 'disabled') deepShade(art, roles);
+    if (refine && st === 'pressed') pressDark(art, roles);
     const out = finish('round', art, s, palette, {
       label, text: shown, state: st, faceBox, inkBox: ink, fineInk: fine?.box ?? null,
+      fx: refine ? { origin: [12, 11 + (st === 'pressed' ? 1 : 0)], radius: 9.5 } : null,
       hit: { x: 0, y: 0, w: D * s, h: (D + GAME_DEPTH) * s },
       circle: { cx: (D / 2) * s, cy: (D / 2 + (st === 'pressed' ? 1 : 0)) * s, r: (D / 2) * s },
       inside, depth: GAME_DEPTH,
@@ -796,22 +841,24 @@ export function renderRoundButton({ label = 'A', text = '', state = 'normal', sc
 // wide·tall = 기본 칸 수에 곱할 값(1 이상). 모서리 반지름·글자는 그대로, 가운데 정렬.
 const stretchLen = (base, mul) => Math.max(base, Math.round(base * (Number(mul) || 1)));
 
-/** L·R 어깨 버튼. side: 'L'|'R'. */
-export function renderShoulder({ side = 'L', text = '', state = 'normal', scale = 1, palette, wide = 1, tall = 1 } = {}) {
+/** L·R 어깨 버튼. side: 'L'|'R'. refine(12-14) = 누르면 면 한 단계 어둡게 · 효과 자리(fx). */
+export function renderShoulder({ side = 'L', text = '', state = 'normal', scale = 1, palette, wide = 1, tall = 1, refine = false } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const W = stretchLen(37, wide), H = stretchLen(13, tall);
   const shown = text && text !== side ? String(text) : '';
-  return cached(palette, `shoulder|${side}|${shown ? `${shown}|${rasterGen}` : ''}|${st}|${s}|${W}x${H}`, () => {
+  return cached(palette, `shoulder|${side}|${shown ? `${shown}|${rasterGen}` : ''}|${st}|${s}|${W}x${H}${refine ? '|r' : ''}`, () => {
     const inside = side === 'R' ? roundRectInside(W, H, 2.5, 7, 2.5, 2.5) : roundRectInside(W, H, 7, 2.5, 2.5, 2.5);
     const roles = buttonRoles('sh', st);
     const { art, faceBox } = extrude({
       W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
     });
     const { ink, fine } = stampLabel(art, faceBox, shown, BIG[side] ?? textBitmap(side, BIG), roles, [BIG, SMALL], s);
+    if (refine && st === 'pressed') pressDark(art, roles);
     const out = finish('shoulder', art, s, palette, {
       label: side, text: shown, state: st, faceBox, inkBox: ink, fineInk: fine?.box ?? null,
+      fx: refine ? faceFx(W, H, st === 'pressed') : null,
       hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
     });
     paintFine(out.canvas, fine, palette);
@@ -819,23 +866,25 @@ export function renderShoulder({ side = 'L', text = '', state = 'normal', scale 
   });
 }
 
-/** START·SELECT 알약 버튼. tone 'rs' = RS 버튼(같은 모양, 색만 rs 계열). */
-export function renderPill({ label = 'START', text = '', state = 'normal', scale = 1, palette, tone = 'pill', wide = 1, tall = 1 } = {}) {
+/** START·SELECT 알약 버튼. tone 'rs' = RS 버튼(같은 모양, 색만 rs 계열). refine(12-14) = 누르면 면 한 단계 어둡게 · 효과 자리(fx). */
+export function renderPill({ label = 'START', text = '', state = 'normal', scale = 1, palette, tone = 'pill', wide = 1, tall = 1, refine = false } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const prefix = tone === 'rs' ? 'rs' : 'pill';
   const W = stretchLen(31, wide), H = stretchLen(11, tall);
   const shown = text && text !== label ? String(text) : '';
-  return cached(palette, `${prefix}|${label}|${shown ? `${shown}|${rasterGen}` : ''}|${st}|${s}|${W}x${H}`, () => {
+  return cached(palette, `${prefix}|${label}|${shown ? `${shown}|${rasterGen}` : ''}|${st}|${s}|${W}x${H}${refine ? '|r' : ''}`, () => {
     const inside = roundRectInside(W, H, 5.5, 5.5, 5.5, 5.5);
     const roles = buttonRoles(prefix, st);
     const { art, faceBox } = extrude({
       W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
     });
     const { ink, fine } = stampLabel(art, faceBox, shown, textBitmap(label, SMALL), roles, [SMALL], s);
+    if (refine && st === 'pressed') pressDark(art, roles);
     const out = finish('pill', art, s, palette, {
       label, text: shown, state: st, faceBox, inkBox: ink, fineInk: fine?.box ?? null,
+      fx: refine ? faceFx(W, H, st === 'pressed') : null,
       hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
     });
     paintFine(out.canvas, fine, palette);
@@ -1157,7 +1206,13 @@ function gearLayer() {
     }
     rows.push(s);
   }
-  return shadeRows(rows, 'l', 'w', 'm');
+  // 음영 정리(12-14 UI 다듬기): 몸은 흰색, 아래 · 오른쪽 가장자리만 연보라(둘 다 밖이면 진보라) — 흩어진 밝은 · 어두운 점 없음.
+  const at = (x, y) => (rows[y] && rows[y][x] && rows[y][x] !== '.') || false;
+  return rows.map((r, y) => [...r].map((c, x) => {
+    if (c === '.') return c;
+    const dn = !at(x, y + 1), rt = !at(x + 1, y);
+    return dn && rt ? 'm' : dn || rt ? 'l' : 'w';
+  }).join(''));
 }
 
 /** 채운 칸 중 위·왼쪽이 비면 hi, 아래·오른쪽이 비면 lo. */
@@ -1797,7 +1852,7 @@ export function renderIcon({ name, state = 'normal', scale = 1, palette } = {}) 
 
 /**
  * 기능 버튼(바탕 + 아이콘). state: 'normal'|'pressed'|'on'|'disabled'.
- * 'on'은 켜진 토글(빨리 감기 켬 등), 'pressed'는 누르는 동안.
+ * 'on'은 켜진 토글(빨리 감기 켬 등), 'pressed'는 누르는 동안. 누르는 동안 면은 한 단계 어둡게(12-14 UI 다듬기, 아이콘은 그대로).
  */
 export function renderIconButton({ name, state = 'normal', scale = 1, palette } = {}) {
   palette = resolvePalette(palette);
@@ -1825,8 +1880,10 @@ export function renderIconButton({ name, state = 'normal', scale = 1, palette } 
       const r = src.get(x, y);
       if (r) art.set(x + ox, y + oy, st === 'disabled' ? DISABLED_ICON[r] : r);
     }
+    const down = st === 'pressed' || st === 'onPressed';
+    if (down) pressDark(art, roles);
     return finish('iconButton', art, s, palette, {
-      name, state: st, faceBox, inkBox: { x0: x0 + ox, y0: y0 + oy, x1: x1 + ox, y1: y1 + oy },
+      name, state: st, faceBox, inkBox: { x0: x0 + ox, y0: y0 + oy, x1: x1 + ox, y1: y1 + oy }, fx: faceFx(W, H, down),
       hit: { x: 0, y: 0, w: W * s, h: (H + ICON_DEPTH) * s }, inside, depth: ICON_DEPTH,
     });
   });

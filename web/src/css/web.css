@@ -349,6 +349,20 @@ button {
   pointer-events: none;
 }
 
+/* 조작부 효과 층(js/fx/overlay.js, 12-14 UI 다듬기): 버튼 그림과 같은 칸 격자, 빛 층은 밑그림에 더함 */
+.fxo {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+
+.fxo--light {
+  mix-blend-mode: screen;
+  mix-blend-mode: plus-lighter;
+}
+
 .tool:focus-visible {
   outline: none;
 }
@@ -2897,6 +2911,7 @@ body[data-layout="landscape"] .lib__shelf {
 }
 
 .slots li {
+  position: relative;
   display: flex;
   min-width: 0;
 }
@@ -3044,6 +3059,11 @@ body[data-layout="landscape"] .lib__shelf {
 
 .slots li:nth-child(n + 7) .slot {
   animation-delay: 60ms;
+}
+
+/* 세이브 직후 다시 그린 칸은 그 자리에 그대로(세이브 완료 효과가 칸에 맞게, main.js quickSaved) */
+.slots.is-saved .slot {
+  animation: none;
 }
 
 .dialog,
@@ -3700,6 +3720,7 @@ body[data-layout="landscape"] .lib__shelf {
 }
 
 .loader__bar {
+  position: relative;
   height: calc(var(--px) * 5);
   margin: 0 var(--px);
   overflow: hidden;

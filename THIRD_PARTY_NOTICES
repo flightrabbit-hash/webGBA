@@ -51,6 +51,7 @@ webGBA author (flightrabbit).
 | SameBoy Shaders         | 화면 필터 확대 / screen filter scaling | Expat (MIT)         |
 | xBR-lv2 · ScaleFX       | 화면 필터 확대 / screen filter scaling | MIT                 |
 | wie                     | wmba 공용 엔진 / shared wmba engine    | MIT                 |
+| pixelfx                 | 웹 조작부 효과 / web pad effects       | MIT                 |
 
 그 밖의 Rust crate(serde, serde_json, thiserror, chrono, flate2 등)는 src-tauri/Cargo.lock
 에 적힌 판을 쓰며 각 crate 의 라이선스(대부분 MIT OR Apache-2.0)를 따릅니다.
@@ -112,6 +113,18 @@ wie (wmba 공용 엔진 / shared wmba engine)
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+pixelfx (웹 조작부 효과 / web pad effects)
+  Copyright (c) 2026 Patch
+  Copyright (c) 2026 Hugo Duprez
+  https://github.com/patch-gg/pixelfx
+
+  web/src/js/fx/ui-fx.js 는 pixelfx 의 webgba-ui 효과(tap-ripple · release-glint ·
+  bar-shine · stick-ga)와 그리기 규칙을 앱에서 쓰도록 옮겨 고친 것입니다. 위 wie 와
+  같은 MIT 전문을 따릅니다.
+  web/src/js/fx/ui-fx.js adapts pixelfx's webgba-ui effects (tap-ripple,
+  release-glint, bar-shine, stick-ga) and drawing rules for the app, under the
+  same MIT License text as wie above.
 
 pako 2.1.0
   Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tuputcyn (MIT)

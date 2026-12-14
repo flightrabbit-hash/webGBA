@@ -21,6 +21,7 @@ import { extractRom, ZIP_MAX, zipEntries, zipFile, zipGames, zipRead, zipReadAsy
 import { zipMake } from "./zip-make.js";
 import { openCountLoader, shownNames, whyText, zipPicker } from "./app/zip-pick.js";
 import { Skin } from "./skin.js";
+import { barShine, faceOf, GLINT_TIME, releaseGlint, TAP_TIME, tapRipple } from "./fx/ui-fx.js";
 import * as cartArt from "./cart.js";
 import { createMedia } from "./media.js";
 import { iconBits, iconStyle } from "./icons.js";
@@ -3122,7 +3123,7 @@ async function makeFromPatch(fileName, bytes, romFile) {
     toast(t("status.patchCancelled"), "warn");
     return null;
   }
-  const loader = openLoader({ title: t("loader.title", { name: chosen.name }), stages: ["check", "patch", "verify", "pack", "store", "open"] });
+  const loader = openShineLoader({ title: t("loader.title", { name: chosen.name }), stages: ["check", "patch", "verify", "pack", "store", "open"] });
   state.loader = loader;
   let made;
   try {
@@ -3432,6 +3433,7 @@ async function openZip(file) {
   if (file.size > ZIP_MAX) throw new Error(zipText(new ZipError("zipTooBig"), name));
   hold("zip", true);
   const loader = openCountLoader({ title: t("zip.load.read", { name }), cancel: t("web.btn.cancel"), onShow: () => toast("") });
+  shineBar(loader.element.querySelector(".loader__bar"));
   try {
     const step = (fraction) => loader.set({ fraction, name, count: t("zip.load.size", { done: fmtSize(fraction * file.size), total: fmtSize(file.size) }) });
     step(0);
@@ -3513,6 +3515,7 @@ async function addZipGames(games, bytes) {
   const total = games.length;
   const where = shownNames(games);
   const loader = openCountLoader({ title: t("web.zip.loadAdd"), cancel: t("web.btn.cancel"), onShow: () => toast("") });
+  shineBar(loader.element.querySelector(".loader__bar"));
   const added = [];
   const failed = [];
   let stopped = false;
@@ -5254,6 +5257,59 @@ function quickFail(text, auto) {
   toast(text, auto ? "warn" : "error");
 }
 
+// 12-14 UI 다듬기(fx/ui-fx.js): 진행 막대 빛 띠 · 다 차면 번쩍(bar-shine), 세이브 완료 = 그 퀵슬롯 칸이 잠깐 밝아지고
+// 고리 한 번 + 테두리 반짝임(tap-ripple 고리 · release-glint). 칸 격자 = --px(조작부 아트 칸).
+const pxUnit = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--px")) || 2;
+const SAVED_FX_MS = 500;
+
+function shineBar(bar) {
+  const fill = bar?.querySelector(".loader__fill");
+  if (!fill || skin.fx.reduced()) return;
+  const k = pxUnit();
+  let len = 1;
+  skin.fx.fit(bar, () => {
+    len = Math.max(1, Math.round(bar.clientWidth / k));
+    skin.fx.frame(bar, { k, w: len, h: 5, m: 0 });
+  });
+  const colors = skin.fxColors();
+  let fullAt = -1;
+  skin.fx.play(bar, Infinity, (p, time) => {
+    if (!bar.clientWidth) return;
+    const w = Math.min(len, Math.round(fill.getBoundingClientRect().width / k));
+    if (w >= len && fullAt < 0) fullAt = time;
+    barShine(p, time, w, 5, colors, fullAt < 0 ? -1 : time - fullAt);
+  });
+}
+
+function openShineLoader(options) {
+  const loader = openLoader(options);
+  shineBar(loader.element.querySelector(".loader__bar"));
+  return loader;
+}
+
+function savedFx(slot) {
+  const node = el.sheetBody.querySelector(`.slot[data-slot="${slot}"]`);
+  const li = node?.parentElement;
+  if (!li || !node.offsetWidth) return false;
+  const k = pxUnit();
+  const w = Math.round(node.offsetWidth / k);
+  const h = Math.round(node.offsetHeight / k);
+  skin.fx.frame(li, { x: node.offsetLeft, y: node.offsetTop, k, w, h, m: 4 });
+  const face = faceOf({ box: [w / 2, h / 2] });
+  const colors = skin.fxColors();
+  const origin = [Math.floor(w / 2), Math.floor(h / 2)];
+  skin.fx.play(li, TAP_TIME, (p, time) => tapRipple(p, time, face, colors, { ring: true, reach: 2 }), origin);
+  return skin.fx.play(li, GLINT_TIME, (p, time) => releaseGlint(p, time, face, colors), origin, 4 / 30);
+}
+
+async function quickSaved(slot) {
+  if (state.sheet !== "quick") return false;
+  await renderQuick();
+  if (state.sheet !== "quick") return false;
+  el.sheetBody.querySelector(".slots")?.classList.add("is-saved");
+  return savedFx(slot);
+}
+
 async function quickSave(slot, { auto = false } = {}) {
   if (!canQuick() || player.net.locked || state.quick.busy || (slot === AUTO_SLOT) !== auto) return false;
   state.quick.busy = true;
@@ -5428,7 +5484,8 @@ async function pickSlot(slot) {
   if (state.quick.tab === "save") {
     if (info && !(await confirmDialog(t("web.quick.overTitle", { slot: label }), t("web.quick.overText", { time: fmtTime(info.saved) }), t("web.btn.overwrite")))) return;
     if (state.sheet !== "quick" || !(await quickSave(slot))) return;
-    closeSheet();
+    if (await quickSaved(slot)) await wait(SAVED_FX_MS);
+    if (state.sheet === "quick") closeSheet();
     return;
   }
   if (!(await confirmDialog(t("web.quick.loadTitle", { slot: label }), t("web.quick.loadText", { time: fmtTime(info.saved) }), t("web.quick.loadOk")))) return;
@@ -5456,7 +5513,7 @@ function autoTick() {
 async function autoSave() {
   if (!(await quickSave(AUTO_SLOT, { auto: true }))) return;
   state.quick.autoCount++;
-  if (state.sheet === "quick") renderQuick();
+  quickSaved(AUTO_SLOT);
 }
 
 function field(label, note, control) {
@@ -7281,7 +7338,7 @@ function startTouchDebug() {
   requestAnimationFrame(draw);
 }
 
-window.webgba = { player, pad, skin, store, state, layout, filter: filterUi, updater, importGame, quickSave, quickLoad, takeShot, closeGame, openStored, openFiles, openLoader, toast, refreshStart, textInk, setInput: setInputFrom, openSheet, renderSheet, applyTheme, padEditor, version: BUILD, net: { win: netWin, open: openNet, nick: netNick, board: { open: openBoard, close: closeBoard, render: renderBoard, panel: boardPanel, state: boardState, root: boardRoot } } };
+window.webgba = { player, pad, skin, store, state, layout, filter: filterUi, updater, importGame, quickSave, quickLoad, takeShot, closeGame, openStored, openFiles, openLoader: openShineLoader, toast, refreshStart, textInk, setInput: setInputFrom, openSheet, renderSheet, applyTheme, padEditor, version: BUILD, net: { win: netWin, open: openNet, nick: netNick, board: { open: openBoard, close: closeBoard, render: renderBoard, panel: boardPanel, state: boardState, root: boardRoot } } };
 
 boot().catch((error) => {
   console.error(error);

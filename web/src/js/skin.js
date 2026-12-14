@@ -1,4 +1,6 @@
 import * as PX from "./pixel-ui.js";
+import { FxOverlay } from "./fx/overlay.js";
+import { faceOf, packColor, tapRipple, releaseGlint, stickArc, stickBack, TAP_LIGHT_TIME, GLINT_TIME } from "./fx/ui-fx.js";
 
 const TOOL_ICONS = {
   btnOpen: () => "open",
@@ -30,6 +32,11 @@ const keyLabel = (name) => KEY_LABELS[name] ?? (/^N\d$/.test(name) ? name.slice(
 export const KEY_JAMO = { N1: "ㅣ", N2: "ㆍ", N3: "ㅡ", N4: "ㄱㅋ", N5: "ㄴㄹ", N6: "ㄷㅌ", N7: "ㅂㅍ", N8: "ㅅㅎ", N9: "ㅈㅊ", N0: "ㅇㅁ", STAR: "⇄", HASH: "␣" };
 const STICK_NAMES = { RIGHT: "right", LEFT: "left", UP: "up", DOWN: "down" };
 const LABEL_KEYS = new Set(["A", "B", "C", "D", "L", "R", "L3", "START", "SELECT"]);
+// 12-14 UI 다듬기 대상 키(누름 면 한 단계 어둡게 · 누를 때 면 빛 · 뗄 때 가장자리 반짝임, A · B 는 음영 1칸 더)
+const REFINE_KEYS = new Set(["A", "B", "L", "R", "START", "SELECT"]);
+// 스틱 받침(37칸) 가운데 칸 · 호 빛 반지름(지금 파란 호가 있는 테두리 안쪽 줄)
+const STICK_MID = 18;
+const STICK_RIM = 17;
 const LABEL_FONT = "12px Galmuri11";
 const LABEL_ALPHA = 128;
 
@@ -276,6 +283,11 @@ export class Skin {
     // 둥근 버튼·방향은 그림은 그대로 두고 상자(누르는 자리)만 넓힌다.
     this.stretch = {};
     this.labels = {};
+    // 조작부 효과(fx/): 자리마다 마지막 그림 · 팔레트, 스틱을 놓은 뒤 돌아오는 중인 손잡이
+    this.fx = new FxOverlay();
+    this.drawn = new WeakMap();
+    this.fxPal = new WeakMap();
+    this.stickBack = null;
     PX.setTextRaster(rasterLabel);
     lateLabels = () => this.refreshText();
   }
@@ -367,7 +379,50 @@ export class Skin {
       const shift = this.inkOffset(inkFrom ?? render, inkOn);
       if (shift) canvas.style.translate = `0 ${shift / this.dpr}px`;
     }
+    this.fxFrame(host, render, w, h, canvas.style.translate);
     return canvas;
+  }
+
+  // 효과 칸 격자 = 그림 칸 격자(그림이 캔버스 가운데에 놓인 자리 · 배율 그대로)
+  fxFrame(host, render, w, h, translate = "") {
+    this.drawn.set(host, render);
+    const s = render.scale || 1;
+    this.fx.frame(host, {
+      x: Math.floor((w - render.width) / 2) / this.dpr,
+      y: Math.floor((h - render.height) / 2) / this.dpr,
+      k: s / this.dpr,
+      w: Math.round(render.width / s),
+      h: Math.round(render.height / s),
+      translate,
+    });
+  }
+
+  fxColors(palette = this.palette) {
+    this.fxColorCache ??= new WeakMap();
+    let c = this.fxColorCache.get(palette);
+    if (!c) {
+      c = { face: packColor(palette.ab), tint: packColor(palette.abHi) };
+      this.fxColorCache.set(palette, c);
+    }
+    return c;
+  }
+
+  // 누르는 순간 면 빛(tap-ripple, 고리 없음) · 뗄 때 자기 가장자리 반짝임(release-glint). g = 그림의 fx 자리.
+  faceFx(host, g, down, palette) {
+    if (!g) return;
+    const f = faceOf(g);
+    const c = this.fxColors(palette);
+    if (down) this.fx.play(host, TAP_LIGHT_TIME, (p, t) => tapRipple(p, t, f, c), g.origin);
+    else this.fx.play(host, GLINT_TIME, (p, t) => releaseGlint(p, t, f, c), g.origin);
+  }
+
+  pressFx(name, down) {
+    if (REFINE_KEYS.has(name)) {
+      const host = this.pad.querySelector(`[data-key="${name}"]`);
+      if (host) this.faceFx(host, this.drawn.get(host)?.fx, down, this.fxPal.get(host));
+      return;
+    }
+    if (STICK_NAMES[name] && this.mode === "dpad") this.faceFx(this.dpad, this.drawn.get(this.dpad)?.fx?.[STICK_NAMES[name]], down, this.fxPal.get(this.dpad));
   }
 
   inkOffset(render, background) {
@@ -447,7 +502,9 @@ export class Skin {
     const tall = st?.y > 1 ? st.y : 1;
     // 둥근 사각형 부품은 칸 수를 늘려 그리고(픽셀 그대로), 둥근 A·B·C·D 는 그림을 가운데 두고 상자만 넓힌다.
     const round = part === "a" || part === "b" || part === "c" || part === "d";
-    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? "", state, scale, palette: this.paletteFor(part, name), ...(round ? {} : { wide, tall }) });
+    const palette = this.paletteFor(part, name);
+    this.fxPal.set(host, palette);
+    const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? "", state, scale, palette, refine: REFINE_KEYS.has(name), ...(round ? {} : { wide, tall }) });
     this.paint(host, render, round ? { minW: Math.round(render.width * wide), minH: Math.round(render.height * tall) } : {});
   }
 
@@ -486,7 +543,10 @@ export class Skin {
     if (this.mode === "dpad") {
       const pressed = [...this.down].filter((name) => STICK_NAMES[name]).map((name) => STICK_NAMES[name]);
       const render = PX.renderDpad({ pressed: pressed.length ? pressed : "none", scale, palette });
+      this.fxPal.set(this.dpad, palette);
       this.paint(this.dpad, render, { minW: Math.round(render.width * wide), minH: Math.round(render.height * tall) });
+      this.fx.still(this.dpad, null);
+      this.arcSig = "";
       return;
     }
     const base = PX.renderStickBase({ scale, palette });
@@ -502,15 +562,33 @@ export class Skin {
     const top = PX.renderStickKnob({ state, scale, palette });
     const bx = Math.floor((canvas.width - ring.width) / 2);
     const by = Math.floor((canvas.height - ring.height) / 2);
-    let ox = s.x * ring.maxTravel;
-    let oy = s.y * ring.maxTravel;
+    // 놓은 뒤 0.09초 동안은 놓은 자리에서 가운데로 미끄러져 돌아옴(그림만 — 입력은 놓는 순간 이미 끝남)
+    let back = 0;
+    if (!s.active && this.stickBack) {
+      back = stickBack((this.fx.now() - this.stickBack.start) / 1000);
+      if (back <= 0) this.stickBack = null;
+    }
+    const sx = back > 0 ? this.stickBack.x * back : s.x;
+    const sy = back > 0 ? this.stickBack.y * back : s.y;
+    let ox = sx * ring.maxTravel;
+    let oy = sy * ring.maxTravel;
     const r = Math.hypot(ox, oy);
     if (r > ring.maxTravel) {
       ox = (ox / r) * ring.maxTravel;
       oy = (oy / r) * ring.maxTravel;
     }
+    if (back > 0) this.stickFrame();
     ox = Math.round(ox / scale) * scale;
     oy = Math.round(oy / scale) * scale;
+    // 기울인 쪽 받침 테두리 호 빛(stick-ga, 고리 없음): 손잡이 기울기 방향 · 세기. 손잡이가 한 칸 움직일 때만 다시 그림.
+    const colors = this.fxColors(palette);
+    const arc = s.active ? `${ox}|${oy}|${ring.maxTravel}` : "";
+    if (arc !== this.arcSig || colors !== this.arcColors) {
+      this.arcSig = arc;
+      this.arcColors = colors;
+      const lean = { x: ox / ring.maxTravel, y: oy / ring.maxTravel };
+      this.fx.still(this.dpad, arc ? (p) => stickArc(p, lean.x, lean.y, colors, STICK_RIM) : null, [STICK_MID, STICK_MID]);
+    }
     const baseInk = { x: bx + ring.width / 2, y: by + ring.height / 2 };
     const kx = Math.round(baseInk.x + ox - top.width / 2);
     const ky = Math.round(baseInk.y + oy - top.height / 2);
@@ -525,29 +603,42 @@ export class Skin {
   }
 
   key(name, down) {
+    const was = this.down.has(name);
     if (down) this.down.add(name);
     else this.down.delete(name);
     if (KEY_PARTS[name]) this.drawKey(name);
-    if (!STICK_NAMES[name]) return;
-    if (this.mode === "dpad") this.drawDir();
-    else if (this.stickState.active) {
-      this.stickState.dirs = [...this.down].filter((n) => STICK_NAMES[n]);
-      this.drawDir();
+    if (STICK_NAMES[name]) {
+      if (this.mode === "dpad") this.drawDir();
+      else if (this.stickState.active) {
+        this.stickState.dirs = [...this.down].filter((n) => STICK_NAMES[n]);
+        this.drawDir();
+      }
     }
+    if (was !== Boolean(down)) this.pressFx(name, Boolean(down));
   }
 
   stick(x, y, active) {
     // 상태는 즉시 갱신(입력 저지연 — 방향 입력은 pad.commit 이 따로 즉시 처리). 손잡이 redraw 만 rAF 1프레임 1회로 coalesce.
+    const was = this.stickState;
     this.stickState = { x, y, active, dirs: [...this.down].filter((n) => STICK_NAMES[n]) };
     if (this.mode !== "stick") return;
+    if (active) this.stickBack = null;
+    else if (was.active && (was.x || was.y) && !this.fx.reduced()) this.stickBack = { x: was.x, y: was.y, start: this.fx.now() };
     if (typeof requestAnimationFrame !== "function") { this.drawDir(); return; }
+    this.stickFrame();
+  }
+
+  stickFrame() {
     if (this._stickRaf) return;
     this._stickRaf = requestAnimationFrame(() => { this._stickRaf = 0; if (this.mode === "stick") this.drawDir(); });
   }
 
   tool(node, info) {
+    const was = Boolean(this.tools.get(node)?.pressed);
     this.tools.set(node, { ...(this.tools.get(node) ?? {}), ...info });
-    this.drawTool(node, this.tools.get(node));
+    const now = this.tools.get(node);
+    this.drawTool(node, now);
+    if (was !== Boolean(now.pressed) && !now.disabled) this.faceFx(node, this.drawn.get(node)?.fx, Boolean(now.pressed), this.palette);
   }
 
   drawTool(node, info) {
@@ -562,6 +653,7 @@ export class Skin {
     const rows = normal.height / scale;
     const shift = face ? Math.round(((rows - 1 - face.y1 - face.y0) / 2) * scale) : 0;
     canvas.style.translate = shift ? `0 ${shift / this.dpr}px` : "";
+    this.fxFrame(node, this.drawn.get(node), canvas.width, canvas.height, canvas.style.translate);
   }
 
   dangerPalette() {
@@ -586,7 +678,9 @@ export class Skin {
     if (this.menuCache.has(key)) return this.menuCache.get(key);
     const base = PX.renderIconButton({ name: "settings", state, scale: 1, palette: this.palette });
     const art = PX.debugArt(base);
-    const face = state === "disabled" ? "off" : state === "on" || state === "onPressed" ? "fbOn" : "fb";
+    const tone = state === "disabled" ? "off" : state === "on" || state === "onPressed" ? "fbOn" : "fb";
+    // 누르는 동안 면은 한 단계 어둡게(renderIconButton 과 같음) — 지운 아이콘 자리도 누름 면 색으로
+    const face = state === "pressed" || state === "onPressed" ? `${tone}Lo` : tone;
     const roles = art.roles.slice();
     const px = Uint8Array.from(art.px);
     const indexOf = (role) => {
@@ -624,7 +718,7 @@ export class Skin {
     const ctx = canvas.getContext("2d");
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(small, 0, 0, canvas.width, canvas.height);
-    const render = { canvas, width: canvas.width, height: canvas.height, faceBox: base.faceBox };
+    const render = { canvas, width: canvas.width, height: canvas.height, faceBox: base.faceBox, scale, fx: base.fx };
     this.menuCache.set(key, render);
     return render;
   }
