@@ -892,50 +892,55 @@ export function renderPill({ label = 'START', text = '', state = 'normal', scale
   });
 }
 
-export function renderKeypadKey({ label = '1', state = 'normal', scale = 1, palette, wide = 1, tall = 1 } = {}) {
+/** 숫자 키패드 키. refine(12-15, 12-14 UI 다듬기 규칙) = 누르면 면 한 단계 어둡게 · 효과 자리(fx). CLR · OK 도 같음. */
+export function renderKeypadKey({ label = '1', state = 'normal', scale = 1, palette, wide = 1, tall = 1, refine = false } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const W = stretchLen(SIZES.num.w, wide), H = stretchLen(SIZES.num.h, tall);
-  return cached(palette, `num|${label}|${st}|${s}|${W}x${H}`, () => {
+  return cached(palette, `num|${label}|${st}|${s}|${W}x${H}${refine ? '|r' : ''}`, () => {
     const inside = roundRectInside(W, H, 4, 4, 4, 4);
     const roles = buttonRoles('sh', st);
     const { art, faceBox } = extrude({
       W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
     });
     const ink = stampCentered(art, faceBox, BIG[label], roles.ink);
+    if (refine && st === 'pressed') pressDark(art, roles);
     return finish('num', art, s, palette, {
       label, state: st, faceBox, inkBox: ink,
+      fx: refine ? faceFx(W, H, st === 'pressed') : null,
       hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
     });
   });
 }
 
-export function renderClearKey({ state = 'normal', scale = 1, palette, wide = 1, tall = 1 } = {}) {
+export function renderClearKey({ state = 'normal', scale = 1, palette, wide = 1, tall = 1, refine = false } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const W = stretchLen(SIZES.clearKey.w, wide), H = stretchLen(SIZES.clearKey.h, tall);
-  return cached(palette, `clearKey|${st}|${s}|${W}x${H}`, () => {
+  return cached(palette, `clearKey|${st}|${s}|${W}x${H}${refine ? '|r' : ''}`, () => {
     const inside = roundRectInside(W, H, 4, 4, 4, 4);
     const roles = buttonRoles('sh', st);
     const { art, faceBox } = extrude({
       W, H, inside, depth: GAME_DEPTH, shadow: GAME_SHADOW, offsetAt: () => (st === 'pressed' ? 1 : 0), roles,
     });
     const ink = stampCentered(art, faceBox, textBitmap('CLR', SMALL), roles.ink);
+    if (refine && st === 'pressed') pressDark(art, roles);
     return finish('clearKey', art, s, palette, {
       label: 'CLR', state: st, faceBox, inkBox: ink,
+      fx: refine ? faceFx(W, H, st === 'pressed') : null,
       hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
     });
   });
 }
 
-export function renderActionKey({ state = 'normal', scale = 1, palette, wide = 1, tall = 1 } = {}) {
+export function renderActionKey({ state = 'normal', scale = 1, palette, wide = 1, tall = 1, refine = false } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
   const W = stretchLen(SIZES.action.w, wide), H = stretchLen(SIZES.action.h, tall);
-  return cached(palette, `action|${st}|${s}|${W}x${H}`, () => {
+  return cached(palette, `action|${st}|${s}|${W}x${H}${refine ? '|r' : ''}`, () => {
     const inside = roundRectInside(W, H, 8, 8, 8, 8);
     const roles = buttonRoles('ab', st);
     const gloss = new Set([2 * W + 6, 2 * W + 7, 3 * W + 5]);
@@ -944,14 +949,20 @@ export function renderActionKey({ state = 'normal', scale = 1, palette, wide = 1
       decor: (x, y) => (st !== 'disabled' && gloss.has(y * W + x) ? roles.hi : null),
     });
     const ink = stampCentered(art, faceBox, textBitmap('OK', BIG), roles.ink);
+    if (refine && st === 'pressed') pressDark(art, roles);
     return finish('action', art, s, palette, {
       label: 'OK', state: st, faceBox, inkBox: ink,
+      fx: refine ? faceFx(W, H, st === 'pressed') : null,
       hit: { x: 0, y: 0, w: W * s, h: (H + GAME_DEPTH) * s }, inside, depth: GAME_DEPTH,
     });
   });
 }
 
-export function renderTileKey({ kind = 'num', label = '1', sub = '', swap = false, tone, state = 'normal', scale = 1, palette, w = SIZES.num.w, h = SIZES.num.h + 2 } = {}) {
+/**
+ * 피처폰 키패드 타일 키(숫자 · OK · CLR · 소프트 키). 외곽선 · 옆면 없이 칸 전체가 면(위 · 왼쪽 밝은 줄, 오른쪽 · 아래 2줄 음영).
+ * refine(12-15, 12-14 UI 다듬기 규칙) = 누르면 면 한 단계 어둡게 · 효과 자리(fx = 타일 전체, 아래 음영 1줄 뺌, 눌리면 1칸 아래).
+ */
+export function renderTileKey({ kind = 'num', label = '1', sub = '', swap = false, tone, state = 'normal', scale = 1, palette, w = SIZES.num.w, h = SIZES.num.h + 2, refine = false } = {}) {
   palette = resolvePalette(palette);
   const s = intScale(scale);
   const st = state === 'pressed' || state === 'disabled' ? state : 'normal';
@@ -960,7 +971,7 @@ export function renderTileKey({ kind = 'num', label = '1', sub = '', swap = fals
   const flip = Boolean(swap && sub && fontRows(sub, JAMO_BIG) && fontRows(label, SMALL_KEY));
   const rows = kind === 'ok' ? textBitmap('OK', BIG) : kind === 'clear' ? textBitmap('CLR', SMALL) : flip ? fontRows(sub, JAMO_BIG) : BIG[label];
   const subRows = !sub ? null : flip ? fontRows(label, SMALL_KEY) : fontRows(sub, JAMO);
-  return cached(palette, `tile|${kind}|${label}|${sub}|${flip}|${st}|${s}|${W}x${H}|${role}`, () => {
+  return cached(palette, `tile|${kind}|${label}|${sub}|${flip}|${st}|${s}|${W}x${H}|${role}${refine ? '|r' : ''}`, () => {
     const art = new Art(W, H);
     const roles = buttonRoles(role, st);
     const pressed = st === 'pressed';
@@ -989,8 +1000,10 @@ export function renderTileKey({ kind = 'num', label = '1', sub = '', swap = fals
       }
     }
     const ink = rows ? stampCentered(art, box, rows, roles.ink) : null;
+    if (refine && pressed) pressDark(art, roles);
     return finish('tile', art, s, palette, {
       kind, label, state: st, faceBox, inkBox: ink,
+      fx: refine ? { origin: [Math.floor(W / 2), Math.floor((H - 1) / 2) + (pressed ? 1 : 0)], box: [W / 2, (H - 1) / 2] } : null,
       hit: { x: 0, y: 0, w: W * s, h: H * s },
     });
   });

@@ -32,8 +32,12 @@ const keyLabel = (name) => KEY_LABELS[name] ?? (/^N\d$/.test(name) ? name.slice(
 export const KEY_JAMO = { N1: "ㅣ", N2: "ㆍ", N3: "ㅡ", N4: "ㄱㅋ", N5: "ㄴㄹ", N6: "ㄷㅌ", N7: "ㅂㅍ", N8: "ㅅㅎ", N9: "ㅈㅊ", N0: "ㅇㅁ", STAR: "⇄", HASH: "␣" };
 const STICK_NAMES = { RIGHT: "right", LEFT: "left", UP: "up", DOWN: "down" };
 const LABEL_KEYS = new Set(["A", "B", "C", "D", "L", "R", "L3", "START", "SELECT"]);
-// 12-14 UI 다듬기 대상 키(누름 면 한 단계 어둡게 · 누를 때 면 빛 · 뗄 때 가장자리 반짝임, A · B 는 음영 1칸 더)
-const REFINE_KEYS = new Set(["A", "B", "L", "R", "START", "SELECT"]);
+// 12-14 UI 다듬기 대상 키(누름 면 한 단계 어둡게 · 누를 때 면 빛 · 뗄 때 가장자리 반짝임, 둥근 A · B · C · D 는 음영 1칸 더).
+// 12-15: C · D · RS · 숫자 키패드(방향 키 포함) · CLR · OK · 소프트 키도 같은 규칙. 키패드 방향 키(UP 등)는 피처폰 키패드에서만 보임 → pressFx.
+const REFINE_KEYS = new Set([
+  "A", "B", "C", "D", "L", "R", "START", "SELECT", "RS", "SOFT1", "SOFT2", "OK", "CLEAR",
+  "N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "STAR", "N0", "HASH", "UP", "DOWN", "LEFT", "RIGHT",
+]);
 // 스틱 받침(37칸) 가운데 칸 · 호 빛 반지름(지금 파란 호가 있는 테두리 안쪽 줄)
 const STICK_MID = 18;
 const STICK_RIM = 17;
@@ -283,10 +287,11 @@ export class Skin {
     // 둥근 버튼·방향은 그림은 그대로 두고 상자(누르는 자리)만 넓힌다.
     this.stretch = {};
     this.labels = {};
-    // 조작부 효과(fx/): 자리마다 마지막 그림 · 팔레트, 스틱을 놓은 뒤 돌아오는 중인 손잡이
+    // 조작부 효과(fx/): 자리마다 마지막 그림 · 팔레트 · 효과 색 계열(fxColors), 스틱을 놓은 뒤 돌아오는 중인 손잡이
     this.fx = new FxOverlay();
     this.drawn = new WeakMap();
     this.fxPal = new WeakMap();
+    this.fxFam = new WeakMap();
     this.stickBack = null;
     PX.setTextRaster(rasterLabel);
     lateLabels = () => this.refreshText();
@@ -397,30 +402,33 @@ export class Skin {
     });
   }
 
-  fxColors(palette = this.palette) {
+  // 효과 색 = 색 계열 fam 의 면 · 밝은 줄. 기본 ab(A · B 와 무채색 L · R · START · SELECT · 키패드 · 위 막대 단추),
+  // 색 있는 C · D(cd) · RS(rs) · 키 색 묶음(kd · kn)은 자기 계열(12-15 — 주황 · 초록 면에 파란 빛이 얹히면 밝아지지 않고 바램).
+  fxColors(palette = this.palette, fam = "ab") {
     this.fxColorCache ??= new WeakMap();
-    let c = this.fxColorCache.get(palette);
-    if (!c) {
-      c = { face: packColor(palette.ab), tint: packColor(palette.abHi) };
-      this.fxColorCache.set(palette, c);
+    let byFam = this.fxColorCache.get(palette);
+    if (!byFam) {
+      byFam = {};
+      this.fxColorCache.set(palette, byFam);
     }
-    return c;
+    const key = palette[fam] && palette[`${fam}Hi`] ? fam : "ab";
+    return (byFam[key] ??= { face: packColor(palette[key]), tint: packColor(palette[`${key}Hi`]) });
   }
 
   // 누르는 순간 면 빛(tap-ripple, 고리 없음) · 뗄 때 자기 가장자리 반짝임(release-glint). g = 그림의 fx 자리.
-  faceFx(host, g, down, palette) {
+  faceFx(host, g, down, palette, fam = "ab") {
     if (!g) return;
     const f = faceOf(g);
-    const c = this.fxColors(palette);
+    const c = this.fxColors(palette, fam);
     if (down) this.fx.play(host, TAP_LIGHT_TIME, (p, t) => tapRipple(p, t, f, c), g.origin);
     else this.fx.play(host, GLINT_TIME, (p, t) => releaseGlint(p, t, f, c), g.origin);
   }
 
   pressFx(name, down) {
-    if (REFINE_KEYS.has(name)) {
+    // 키패드 방향 키(UP 등)는 피처폰 키패드(keyFit)에서만 보인다 — 그 밖에는 방향 = 십자키 팔.
+    if (REFINE_KEYS.has(name) && (!STICK_NAMES[name] || this.keyFit)) {
       const host = this.pad.querySelector(`[data-key="${name}"]`);
-      if (host) this.faceFx(host, this.drawn.get(host)?.fx, down, this.fxPal.get(host));
-      return;
+      if (host) this.faceFx(host, this.drawn.get(host)?.fx, down, this.fxPal.get(host), this.fxFam.get(host));
     }
     if (STICK_NAMES[name] && this.mode === "dpad") this.faceFx(this.dpad, this.drawn.get(this.dpad)?.fx?.[STICK_NAMES[name]], down, this.fxPal.get(this.dpad));
   }
@@ -493,7 +501,9 @@ export class Skin {
       const h = cells(fit.h, st?.y);
       const jamo = this.jamo ?? { on: true, swap: false };
       const sub = jamo.on ? (KEY_JAMO[name] ?? "") : "";
-      this.paint(host, PX.renderGameButton("tile", { ...fit, w, h, label: keyLabel(name), sub, swap: jamo.swap, tone, state, scale, palette }));
+      this.fxPal.set(host, palette);
+      this.fxFam.set(host, tone ?? "ab");
+      this.paint(host, PX.renderGameButton("tile", { ...fit, w, h, label: keyLabel(name), sub, swap: jamo.swap, tone, state, scale, palette, refine: REFINE_KEYS.has(name) }));
       return;
     }
     const part = KEY_PARTS[name];
@@ -503,7 +513,9 @@ export class Skin {
     // 둥근 사각형 부품은 칸 수를 늘려 그리고(픽셀 그대로), 둥근 A·B·C·D 는 그림을 가운데 두고 상자만 넓힌다.
     const round = part === "a" || part === "b" || part === "c" || part === "d";
     const palette = this.paletteFor(part, name);
+    const role = this.roleOf(part);
     this.fxPal.set(host, palette);
+    this.fxFam.set(host, role === "cd" || role === "rs" ? role : "ab");
     const render = PX.renderGameButton(part, { label: keyLabel(name), side: name, text: this.labels[name] ?? "", state, scale, palette, refine: REFINE_KEYS.has(name), ...(round ? {} : { wide, tall }) });
     this.paint(host, render, round ? { minW: Math.round(render.width * wide), minH: Math.round(render.height * tall) } : {});
   }
