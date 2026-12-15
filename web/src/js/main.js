@@ -6938,7 +6938,7 @@ function platform() {
   const ua = navigator.userAgent;
   const inApp = /KAKAOTALK|NAVER\(|NAVER\/|Instagram|FBAN|FBAV|Line\/|DaumApps|everytimeApp|; wv\)/i.test(ua);
   if (isIos()) return /Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|GSA\//.test(ua) && !inApp ? "iosSafari" : "iosOther";
-  if (/Android/i.test(ua)) return inApp ? "androidInApp" : "android";
+  if (/Android/i.test(ua)) return inApp ? "androidInApp" : /SamsungBrowser\//.test(ua) ? "samsung" : "android";
   if (/Firefox\//.test(ua)) return "unsupported";
   if (/Safari\//.test(ua) && !/Chrome|Chromium|Edg\//.test(ua)) return "macSafari";
   return "desktop";
@@ -6965,6 +6965,12 @@ const GATE_STEPS = {
   android: [
     ["dots", "web.gate.androidMenu"],
     ["download", "web.gate.androidInstall"],
+    ["appWindow", "web.gate.openApp"],
+  ],
+  samsung: [
+    ["menu", "web.gate.samsungMenu"],
+    ["plus", "web.gate.samsungAdd"],
+    ["squarePlus", "web.gate.samsungHome"],
     ["appWindow", "web.gate.openApp"],
   ],
   desktop: [
@@ -6998,7 +7004,7 @@ function renderGate() {
     steps.append(row);
   });
   const actions = make("div", "gate__actions");
-  if (installEvent && !state.installed) {
+  if ((installEvent || kind === "samsung") && !state.installed) {
     actions.append(
       button({
         label: t("web.gate.install"),
@@ -7007,6 +7013,11 @@ function renderGate() {
         action: "install",
         onClick: async () => {
           const event = installEvent;
+          if (!event) {
+            note.textContent = t("web.gate.samsungManual");
+            steps.scrollIntoView({ block: "nearest" });
+            return;
+          }
           installEvent = null;
           await event.prompt();
           renderGate();
