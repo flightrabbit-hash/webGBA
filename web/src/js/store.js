@@ -260,6 +260,7 @@ const PREFS = "webgba.prefs";
 export const DEFAULT_PREFS = {
   lang: "",
   theme: "dark",
+  orient: "auto",
   pad: "on",
   padCombo: true,
   padPlacement: "default",

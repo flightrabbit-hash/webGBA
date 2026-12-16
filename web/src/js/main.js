@@ -36,6 +36,7 @@ import { createAdminFlow } from "./app/admin-ui.js";
 import { createScreenFilter } from "./app/screen-filter-ui.js";
 import { canvasPngNow, makeShot, shotKind, shotName, SHOT_KINDS } from "./app/game-shot.js";
 import { hotkeysFor, hotkeyText, isMac, matchHotkey, modBound, MOD_CODES } from "./app/hotkeys.js";
+import { realRect, refreshTurn, setTurnMode, startTurn, toReal, turnDeg, turnLocked, turnMode, TURN_MODES, viewH, viewW } from "./turn.js";
 
 const { t } = i18n;
 const $ = (id) => document.getElementById(id);
@@ -880,7 +881,7 @@ function faceVarsFor(mul) {
   const dpr = window.devicePixelRatio || 1;
   const eff = Math.max(1, Math.round(skin.px(state.art) * mul));
   const unit = eff / dpr;
-  const landscape = window.innerWidth > window.innerHeight;
+  const landscape = viewW() > viewH();
   const face = landscape ? FACE.landscape : FACE.portrait;
   const four = !state.mobile && Boolean(state.extra);
   const rs = !state.mobile && el.pad.hasAttribute("data-rs");
@@ -967,7 +968,7 @@ function initPadEditor() {
     },
     skin: () => skin,
     pad: () => el.pad,
-    landscape: () => window.innerWidth > window.innerHeight,
+    landscape: () => viewW() > viewH(),
     padOn: () => padMode() !== "off" && !state.wapk,
     relayout: () => layout(),
     hold: (on) => hold("padedit", on),
@@ -1071,6 +1072,7 @@ function setWapk(info) {
   state.wapk = info;
   if (info) document.body.dataset.wapk = info.orientation;
   else delete document.body.dataset.wapk;
+  refreshTurn();
   if (!info) syncTurn();
 }
 
@@ -1207,14 +1209,14 @@ function placeToast() {
   };
   if (over) {
     const foot = state.sheet && !holds.has("dialog") && !holds.has("choice") && !el.sheetFoot.hidden ? el.sheetFoot.getBoundingClientRect() : null;
-    set("--toast-foot", foot?.height ? window.innerHeight - foot.top + 8 : 0);
+    set("--toast-foot", foot?.height ? viewH() - foot.top + 8 : 0);
     return;
   }
   const box = el.screen.getBoundingClientRect();
   if (!box.width) return;
   set("--toast-l", box.left + 8);
-  set("--toast-r", window.innerWidth - box.right + 8);
-  set("--toast-b", window.innerHeight - box.bottom + 8);
+  set("--toast-r", viewW() - box.right + 8);
+  set("--toast-b", viewH() - box.bottom + 8);
 }
 
 function clearToast(text) {
@@ -1222,7 +1224,7 @@ function clearToast(text) {
 }
 
 function safeInsets() {
-  const probe = state.probe ?? (state.probe = Object.assign(document.body.appendChild(document.createElement("div")), { style: "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)" }));
+  const probe = state.probe ?? (state.probe = Object.assign(document.body.appendChild(document.createElement("div")), { style: "position:fixed;visibility:hidden;pointer-events:none;padding:var(--safe-t) var(--safe-r) var(--safe-b) var(--safe-l)" }));
   const style = getComputedStyle(probe);
   return { t: parseFloat(style.paddingTop) || 0, r: parseFloat(style.paddingRight) || 0, b: parseFloat(style.paddingBottom) || 0, l: parseFloat(style.paddingLeft) || 0 };
 }
@@ -1443,6 +1445,26 @@ function appBoxKey() {
 // 아이폰 홈 화면 앱은 파일 고르기·전체 화면 창을 닫은 직후처럼 resize 이벤트 없이 화면 상자(.app, fixed inset 0) 크기가
 // 바뀔 때가 있다. 그러면 마지막 layout 이 옛 크기로 놓은 직접 배치(px 좌표)가 게임을 다시 열 때까지 어긋난 채 남는다
 // — 상자 크기가 마지막 layout 과 다르면 다음 프레임에 한 번 다시 계산한다(같으면 아무것도 안 함).
+function syncViewport() {
+  const root = document.documentElement.style;
+  const viewport = window.visualViewport;
+  const turned = Boolean(turnDeg());
+  const height = turned ? viewH() : viewport ? viewport.height : window.innerHeight;
+  const top = !turned && viewport ? Math.max(0, Math.min(viewport.offsetTop, window.innerHeight - height)) : 0;
+  root.setProperty("--vv-h", `${height}px`);
+  root.setProperty("--vv-top", `${top}px`);
+}
+
+function onTurn() {
+  syncViewport();
+  pad.invalidate();
+  if (!document.documentElement.dataset.ready && !state.layoutWas) return;
+  layout();
+  if (state.sheet === "settings") renderSheet();
+}
+
+const turnBlocked = () => state.wapk?.orientation === "landscape" || state.wapk?.orientation === "portrait";
+
 function watchAppBox() {
   if (typeof ResizeObserver !== "function") return;
   let frame = 0;
@@ -1458,18 +1480,18 @@ function watchAppBox() {
 function layout() {
   // 높이는 게임 화면 · 키가 실제로 놓이는 .app 상자(fixed · inset 0)에서 잰다. 아이폰 홈 화면 앱은 이 상자가 보이는 영역(762)이고
   // 그 아래는 그려지지 않는 띠라, 상자보다 큰 값(100lvh 812)으로 놓으면 아래 키 줄이 띠 속으로 숨는다(사용자 12-05).
-  const height = el.app.getBoundingClientRect().height || window.innerHeight;
-  const landscape = window.innerWidth > height;
+  const height = el.app.getBoundingClientRect().height || viewH();
+  const landscape = viewW() > height;
   const mode = padMode();
   let padOn = mode !== "off" && !state.wapk && !padByGamepad();
   const fpDock = !filterUi?.isOpen ? "" : !landscape && padOn ? "pad" : landscape ? "right" : "bottom";
   if (fpDock === "right") padOn = false;
-  const fpW = fpDock === "right" ? filterDockWidth(window.innerWidth) : 0;
+  const fpW = fpDock === "right" ? filterDockWidth(viewW()) : 0;
   const overlay = padOn && landscape && mode === "overlay";
   const boardOpen = landscape && boardState.open && !fpDock;
   const inline = boardOpen && padOn && !overlay;
-  const side = boardOpen && !inline ? boardSide(window.innerWidth) : 0;
-  const width = window.innerWidth - side;
+  const side = boardOpen && !inline ? boardSide(viewW()) : 0;
+  const width = viewW() - side;
   const body = document.body;
   if (fpDock) body.dataset.fp = fpDock;
   else delete body.dataset.fp;
@@ -5989,6 +6011,12 @@ function renderSettings() {
         applyTheme(mode);
         renderSheet();
       }),
+      coarse.matches
+        ? selectField(t("web.orient"), t("web.orient.note"), TURN_MODES.map((value) => ({ value, label: t(`web.orient.${value}`) })), turnMode(p.orient), (value) => {
+            savePrefs({ orient: value });
+            setTurnMode(value);
+          })
+        : null,
       state.phoneDirKeys
         ? null
         : selectField(t("web.dirInput"), t("web.dirInput.note"), DIR_MODES.map((value) => ({ value, label: t(`web.dirInput.${value}`) })), DIR_MODES.includes(p.dirInput) ? p.dirInput : "stick", (value) => {
@@ -6131,7 +6159,7 @@ function padPlacementFields(p) {
   if (placement !== "custom" || padMode() === "off") return out;
   const saved = normalizeLayout(p.padLayout);
   const sig = padEditor.currentSig();
-  const cur = window.innerWidth > window.innerHeight;
+  const cur = viewW() > viewH();
   for (const landscape of [true, false]) {
     const orient = landscape ? "landscape" : "portrait";
     const has = hasLayout(saved, landscape, sig);
@@ -6762,9 +6790,9 @@ function wire() {
   window.visualViewport?.addEventListener("resize", layout);
   watchAppBox();
   // 방향이 바뀌면 설정 시트의 "가로·세로 배치 [편집]" 활성 조건을 다시 그린다(지금 방향만 편집 가능).
-  let padLastLandscape = window.innerWidth > window.innerHeight;
+  let padLastLandscape = viewW() > viewH();
   const onPadOrient = () => {
-    const now = window.innerWidth > window.innerHeight;
+    const now = viewW() > viewH();
     if (now === padLastLandscape) return;
     padLastLandscape = now;
     if (state.sheet === "settings") renderSheet();
@@ -6845,13 +6873,6 @@ function wire() {
   });
 
   const viewport = window.visualViewport;
-  const syncViewport = () => {
-    const root = document.documentElement.style;
-    const height = viewport ? viewport.height : window.innerHeight;
-    const top = viewport ? Math.max(0, Math.min(viewport.offsetTop, window.innerHeight - height)) : 0;
-    root.setProperty("--vv-h", `${height}px`);
-    root.setProperty("--vv-top", `${top}px`);
-  };
   syncViewport();
   viewport?.addEventListener("resize", syncViewport);
   viewport?.addEventListener("scroll", syncViewport);
@@ -7261,6 +7282,7 @@ async function boot() {
   applyDirInput();
   applyKeyTone();
   initPadEditor();
+  startTurn({ mode: coarse.matches ? state.prefs.orient : "auto", isBlocked: turnBlocked, onChange: onTurn });
   wire();
   layout();
   syncControls();
@@ -7349,7 +7371,7 @@ function startTouchDebug() {
   requestAnimationFrame(draw);
 }
 
-window.webgba = { player, pad, skin, store, state, layout, filter: filterUi, updater, importGame, quickSave, quickLoad, takeShot, closeGame, openStored, openFiles, openLoader: openShineLoader, toast, refreshStart, textInk, setInput: setInputFrom, openSheet, renderSheet, applyTheme, padEditor, version: BUILD, net: { win: netWin, open: openNet, nick: netNick, board: { open: openBoard, close: closeBoard, render: renderBoard, panel: boardPanel, state: boardState, root: boardRoot } } };
+window.webgba = { player, pad, skin, store, state, layout, filter: filterUi, updater, importGame, quickSave, quickLoad, takeShot, closeGame, openStored, openFiles, openLoader: openShineLoader, toast, refreshStart, textInk, setInput: setInputFrom, openSheet, renderSheet, applyTheme, padEditor, turn: { deg: turnDeg, locked: turnLocked, realRect, toReal, viewW, viewH }, version: BUILD, net: { win: netWin, open: openNet, nick: netNick, board: { open: openBoard, close: closeBoard, render: renderBoard, panel: boardPanel, state: boardState, root: boardRoot } } };
 
 boot().catch((error) => {
   console.error(error);
