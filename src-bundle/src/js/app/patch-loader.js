@@ -97,14 +97,19 @@ export function openLoader({ title, stages, buttonClass = "btn btn--primary" }) 
       return current;
     },
     finish() {
-      if (finished) return;
+      if (finished) return Promise.resolve();
       for (const row of rows.values()) row.dataset.state = "done";
       fill.style.setProperty("--progress", "1");
       percent.textContent = "100%";
       root.dataset.percent = "100";
       root.dataset.state = "done";
       stop();
-      setTimeout(remove, 350);
+      return new Promise((resolve) =>
+        setTimeout(() => {
+          remove();
+          resolve();
+        }, 350),
+      );
     },
     fail(text, stage = current) {
       const row = rows.get(stage);

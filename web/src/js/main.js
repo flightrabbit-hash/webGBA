@@ -140,6 +140,8 @@ const AUTO_SAVE_MINUTES = [0, 1, 3, 5, 10, 15, 30];
 const AUTO_SAVE_DEFAULT = 5;
 const NET_BACK_KEY = "webgba.netBack";
 const NET_SEAT_KEY = "webgba.netSeat";
+const PATCH_MADE_KEY = "webgba.patchMade";
+const PATCH_MADE_MAX = 64;
 const PAD_MODES = ["on", "overlay", "off"];
 const ROLE_TAP_MS = 120;
 
@@ -3110,7 +3112,32 @@ async function madeBefore(manifest) {
     if (!info.sha1) store.patch(info.key, { sha1 }).catch(() => {});
     if (sha1 === manifest.wgba.sha1) return { info, bytes };
   }
-  return null;
+  const link = readPatchMade()[manifest.wgba.sha1];
+  const linked = link ? roms.find((item) => item.id === link.id && item.gameId === link.gameId) : null;
+  const bytes = linked ? await store.bytes(linked.key).catch(() => null) : null;
+  if (!bytes) return null;
+  logLine("INFO", `.wgbp 로 만든 뒤 업데이트된 항목을 그대로 엶 ${linked.gameId} ${linked.version ?? ""} (${linked.key})`);
+  return { info: linked, bytes };
+}
+
+function readPatchMade() {
+  try {
+    const all = JSON.parse(localStorage.getItem(PATCH_MADE_KEY) || "{}");
+    return all && typeof all === "object" && !Array.isArray(all) ? all : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberPatchMade(manifest, meta) {
+  if (!meta?.id || !meta.gameId || meta.transient) return;
+  const all = readPatchMade();
+  if (all[manifest.wgba.sha1]?.id === meta.id && all[manifest.wgba.sha1]?.gameId === meta.gameId) return;
+  delete all[manifest.wgba.sha1];
+  all[manifest.wgba.sha1] = { id: meta.id, gameId: meta.gameId };
+  try {
+    localStorage.setItem(PATCH_MADE_KEY, JSON.stringify(Object.fromEntries(Object.entries(all).slice(-PATCH_MADE_MAX))));
+  } catch {}
 }
 
 async function makeFromPatch(fileName, bytes, romFile) {
@@ -3122,7 +3149,10 @@ async function makeFromPatch(fileName, bytes, romFile) {
   }
   const { manifest } = patch;
   const before = await madeBefore(manifest);
-  if (before) return { meta: before.info, bytes: before.bytes, note: t("status.patchExisting", { name: before.info.name }) };
+  if (before) {
+    rememberPatchMade(manifest, before.info);
+    return { meta: before.info, bytes: before.bytes, note: t("status.patchExisting", { name: before.info.name }) };
+  }
   const fallback = stemOf(fileName);
   let file = romFile;
   if (!file) {
@@ -3172,6 +3202,7 @@ async function makeFromPatch(fileName, bytes, romFile) {
     state.loader = null;
     return null;
   }
+  rememberPatchMade(manifest, kept.meta);
   if (kept.stored) {
     const stored = await store.bytes(kept.meta.key).catch(() => null);
     if (!stored) {
@@ -3186,6 +3217,26 @@ async function makeFromPatch(fileName, bytes, romFile) {
   loader.set("store", 1);
   logLine("INFO", `패치로 만듦 ${fileName} + ${file.name}${made.entry ? ` (${made.entry})` : ""} → ${chosen.name} (${made.base.name}, ${made.wgba.length}바이트, SHA-1 ${made.sha1}${made.same ? "" : ", 기준 SHA-1 과 다름"})`);
   return { meta: kept.meta, bytes: made.wgba, loader, wgba: kept.wgba, note: join(t("status.patchMade", { name: chosen.name, base: made.base.name }), kept.note) };
+}
+
+async function latestOfMade(made) {
+  if (!made || made.meta.type !== "wgba") return made;
+  made.loader?.set("open", 0);
+  const before = async () => {
+    const loader = made.loader;
+    if (!loader) return;
+    made.loader = null;
+    state.loader = null;
+    await loader.finish();
+  };
+  if (!(await updater.beforeLaunch(made.meta, { made: true, before }))) return made;
+  const meta = await store.meta(made.meta.key).catch(() => null);
+  const bytes = meta ? await store.bytes(meta.key).catch(() => null) : null;
+  if (!meta || !bytes) {
+    logLine("WARN", `업데이트한 항목을 다시 읽지 못해 만든 버전으로 실행 ${made.meta.key}`);
+    return made;
+  }
+  return { meta, bytes, loader: made.loader, wgba: undefined, note: join(made.note, t("update.status.done", { name: displayName(meta), version: meta.version })) };
 }
 
 async function launch(meta, bytes, { note = "", loader = null, wgba = undefined, saving = null } = {}) {
@@ -3258,7 +3309,7 @@ function openFile(file, patchRom = null) {
     await paint();
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (ext === "wgbp") {
-      const made = await makeFromPatch(name, bytes, patchRom);
+      const made = await latestOfMade(await makeFromPatch(name, bytes, patchRom));
       if (!made) return false;
       return launch(made.meta, made.bytes, { note: made.note, loader: made.loader, wgba: made.wgba });
     }
@@ -7131,6 +7182,8 @@ const updater = createUpdater({
   displayName,
   button,
   openDialog,
+  closeDialog: (value) => state.dialogDone?.(value),
+  dialogOpen: () => Boolean(state.dialogDone),
   centerInk,
   pickFile: () => pickFile({ multiple: false }),
   readPatchRom,

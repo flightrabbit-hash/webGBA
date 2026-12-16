@@ -1050,7 +1050,7 @@ async function openPath(path, options = {}) {
         ext = extOf(path);
       }
     }
-    const ok = WASM_EXT.has(ext) ? await openWasm(path, { ...options, made: Boolean(made) }) : await openRom(path);
+    const ok = WASM_EXT.has(ext) ? await openWasm(path, { ...options, made }) : await openRom(path);
     if (!ok) {
       made?.loader?.close();
       return false;
@@ -1200,6 +1200,35 @@ function patchError(error, { file, rom = "", manifest = null }) {
   });
 }
 
+const PATCH_MADE_MAX = 64;
+
+async function packIdOf(bytes) {
+  try {
+    return (await readWgba(bytes, { verifyContent: false }))?.manifest?.id ?? "";
+  } catch {
+    return "";
+  }
+}
+
+async function rememberPatchMade(path, manifest, bytes) {
+  const id = await packIdOf(bytes);
+  if (!id) return;
+  const key = updater.keyOf(path);
+  const all = { ...(state.prefs.patchMade ?? {}) };
+  if (all[key]?.from === manifest.wgba.sha1 && all[key]?.id === id) return;
+  delete all[key];
+  all[key] = { from: manifest.wgba.sha1, id };
+  await savePrefs({ patchMade: Object.fromEntries(Object.entries(all).slice(-PATCH_MADE_MAX)) });
+}
+
+async function patchedBefore(path, manifest, bytes) {
+  const link = state.prefs.patchMade?.[updater.keyOf(path)];
+  if (!link || link.from !== manifest.wgba.sha1) return false;
+  const same = (await packIdOf(bytes)) === link.id;
+  if (same) core.log("INFO", `.wgbp 로 만든 뒤 업데이트된 파일을 그대로 엶 ${path} (${link.id})`);
+  return same;
+}
+
 async function makeFromPatch(path, { patchRom = "" } = {}) {
   const bytes = await core.fileReadBytes(path);
   let patch;
@@ -1212,13 +1241,16 @@ async function makeFromPatch(path, { patchRom = "" } = {}) {
   const out = besideOf(path, `${stemOf(path)}.wgba`);
   const outName = baseOf(out);
   if (await exists(out)) {
+    let had = null;
     let same = false;
     try {
-      same = (await sha1Hex(await core.fileReadBytes(out))) === manifest.wgba.sha1;
+      had = await core.fileReadBytes(out);
+      same = (await sha1Hex(had)) === manifest.wgba.sha1;
     } catch {
       same = false;
     }
-    if (same) return { path: out, note: t("status.patchExisting", { name: outName }) };
+    if (same) await rememberPatchMade(out, manifest, had);
+    if (same || (had && (await patchedBefore(out, manifest, had)))) return { path: out, note: t("status.patchExisting", { name: outName }) };
     if (!(await confirmDialog(t("confirm.patchOverwriteTitle"), t("confirm.patchOverwriteText", { name: outName, patch: baseOf(path) })))) {
       status(t("status.patchCancelled"), "warn");
       return null;
@@ -1278,6 +1310,7 @@ async function makeFromPatch(path, { patchRom = "" } = {}) {
     throw error;
   }
   loader.set("write", 1);
+  await rememberPatchMade(target, manifest, made.wgba);
   core.log("INFO", `패치로 만듦 ${path} + ${rom}${made.entry ? ` (${made.entry})` : ""} → ${target} (${made.base.name}, ${made.wgba.length}바이트, SHA-1 ${made.sha1}${made.same ? "" : ", 기준 SHA-1 과 다름"}, ${Math.round(performance.now() - started)}ms)`);
   return { path: target, loader, note: t("status.patchMade", { name: baseOf(target), base: made.base.name }) };
 }
@@ -1331,10 +1364,18 @@ function laterContentCheck(path, wgba) {
     .catch((error) => core.log("WARN", `푼 code SHA-256 나중 확인 실패 ${path}: ${reason(error)}`));
 }
 
-async function openWasm(path, { preferPage = false, made = false } = {}) {
+async function handOffLoader(made) {
+  const loader = made?.loader;
+  if (!loader) return;
+  made.loader = null;
+  if (made.note) status(made.note);
+  await loader.finish();
+}
+
+async function openWasm(path, { preferPage = false, made = null } = {}) {
   // 목차(webgba.toc)가 있는 .wgba: 설명서를 보고 code 조각만 컴파일, 롬은 rom 조각에서. 없으면(옛 .wgba·.wasm) 지금 그대로.
   let { bytes, wgba } = await readPack(path);
-  if (wgba && !made && autoUpdate() && (await updater.beforeOpen(path, wgba, bytes))) ({ bytes, wgba } = await readPack(path));
+  if (wgba && autoUpdate() && (await updater.beforeOpen(path, wgba, bytes, { made: Boolean(made), before: () => handOffLoader(made) }))) ({ bytes, wgba } = await readPack(path));
   const sha = shaOf(bytes);
   const problem = wgba ? supportProblem(wgba.manifest) : null;
   if (problem) throw new Error(problemText(problem));

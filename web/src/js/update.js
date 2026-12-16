@@ -1,8 +1,10 @@
-import { buildGauge, checkGames, fetchChecked, FEED_INDEX, GAUGE, indexGroups, indexMemory, planUpdate, readOverrides, runSteps, UpdateError } from "./core/wgba-update.js";
+import { buildGauge, checkGames, createVersionCache, fetchChecked, FEED_INDEX, GAUGE, indexGroups, indexMemory, planUpdate, readOverrides, runSteps, UpdateError, updateSource } from "./core/wgba-update.js";
 import { patchList } from "./core/patch-offer.js";
 import { applyInWorker, updateErrorText, updatePicker } from "./app/update-pick.js";
 import { runPatchJob } from "./app/patch-loader.js";
 import { sha1Hex } from "./core/wgbp.js";
+
+const DONE_MS = 600;
 
 export function createUpdater(d) {
   const { t } = d;
@@ -10,7 +12,9 @@ export function createUpdater(d) {
   let checked = false;
   let gathered = null;
   let shown = null;
+  let flow = null;
   const cache = new Map();
+  const versions = createVersionCache();
 
   const pending = (key) => {
     const item = items.get(key);
@@ -35,7 +39,7 @@ export function createUpdater(d) {
       return [];
     }
     const games = roms.filter((rom) => rom.gameId && rom.version).map((rom) => ({ key: rom.key, gameId: rom.gameId, version: rom.version, update: rom.update, rom }));
-    const found = await checkGames(games, { overrides: readOverrides(), log: d.log, cache });
+    const found = await checkGames(games, { overrides: readOverrides(), log: d.log, cache, onFeed: versions.keepFeed });
     if (roms.some((rom) => rom.gameId)) groups().then((table) => table && d.groups?.(table));
     if (found.some(({ game }) => !game.rom.sha1)) await ready;
     const out = [];
@@ -67,7 +71,9 @@ export function createUpdater(d) {
   async function check() {
     if (checked) return 0;
     checked = true;
+    const fresh = [];
     for (const { game, feed, sha1 } of await prepare()) {
+      if (items.has(game.key)) continue;
       const plan = planUpdate(feed, sha1);
       if (plan.kind === "latest") continue;
       if (plan.kind === "none") {
@@ -75,23 +81,27 @@ export function createUpdater(d) {
         continue;
       }
       items.set(game.key, { key: game.key, rom: game.rom, feed, plan, name: d.displayName(game.rom), from: game.rom.version, to: feed.version, kind: plan.kind, size: plan.size, state: "ready", stage: "", fraction: 0, reason: "", running: false });
+      fresh.push(game.key);
       d.log("INFO", `업데이트 있음 ${game.gameId} ${game.rom.version} → ${feed.version} (${plan.kind}${plan.steps.length ? ` ${plan.steps.length}단계` : ""} ${plan.size}바이트)`);
     }
-    if (!items.size) return 0;
+    if (!fresh.length) return 0;
     d.refresh();
-    await open();
-    return items.size;
+    if (flow) await flow;
+    await open(fresh.filter((key) => items.get(key)?.state === "ready"));
+    return fresh.length;
   }
 
-  async function applyOne(item, progress) {
+  async function applyOne(item, progress, signal = null) {
     const bytes = await d.store.bytes(item.key);
     if (!bytes) throw new Error(t("web.lib.missing"));
     const plan = planUpdate(item.feed, await sha1Hex(bytes));
     if (plan.kind !== "patch") throw new UpdateError("changed");
     const out = await runSteps(bytes, plan, item.feed, {
+      signal,
       onProgress: (fraction, stage) => progress({ stage: stage === "download" ? "download" : "apply", fraction }),
       apply: (source, delta, options) => applyInWorker(source, delta, options),
     });
+    if (signal?.aborted) throw new UpdateError("cancelled");
     await d.importGame(item.rom.name, out, { sha1: item.feed.wgba.sha1, file: item.rom.file });
     progress({ stage: "apply", fraction: 1 });
     d.log("INFO", `업데이트 완료 ${item.rom.gameId} ${item.from} → ${item.to} (${plan.steps.length}단계)`);
@@ -99,12 +109,12 @@ export function createUpdater(d) {
     return true;
   }
 
-  async function installOne(item, progress) {
+  async function installOne(item, progress, signal = null) {
     const files = await d.pickFile();
     const file = files?.[0];
     if (!file) return false;
     progress({ stage: "download", fraction: 0 });
-    const patch = await fetchChecked(item.feed.full, { onProgress: (got, total) => progress({ stage: "download", fraction: (got / total) * GAUGE.download }) });
+    const patch = await fetchChecked(item.feed.full, { signal, onProgress: (got, total) => progress({ stage: "download", fraction: (got / total) * GAUGE.download }) });
     progress({ stage: "rom", fraction: GAUGE.download });
     let made;
     try {
@@ -113,6 +123,7 @@ export function createUpdater(d) {
       throw new Error(d.patchText(error, file.name));
     }
     if (made.sha1 !== item.feed.wgba.sha1) throw new UpdateError("fullMismatch");
+    if (signal?.aborted) throw new UpdateError("cancelled");
     await d.importGame(item.rom.name, made.wgba, { sha1: made.sha1, file: item.rom.file });
     progress({ stage: "rom", fraction: 1 });
     d.log("INFO", `업데이트 전체 설치 ${item.rom.gameId} ${item.from} → ${item.to} (${file.name})`);
@@ -120,11 +131,12 @@ export function createUpdater(d) {
     return true;
   }
 
-  const guard = (work) => async (item, progress) => {
+  const guard = (work) => async (item, progress, signal) => {
     try {
-      return await work(item, progress);
+      return await work(item, progress, signal);
     } catch (error) {
-      d.log("WARN", `업데이트 실패 ${item.rom.gameId} ${item.from} → ${item.to}: ${error?.code ?? ""} ${error?.message ?? error}`);
+      if (error?.code === "cancelled") d.log("INFO", `업데이트 취소 ${item.rom.gameId} ${item.from} → ${item.to}`);
+      else d.log("WARN", `업데이트 실패 ${item.rom.gameId} ${item.from} → ${item.to}: ${error?.code ?? ""} ${error?.message ?? error}`);
       throw new Error(updateErrorText(error));
     }
   };
@@ -190,6 +202,139 @@ export function createUpdater(d) {
     return picker;
   }
 
+  function ask(item) {
+    let left = null;
+    let go = null;
+    let abort = null;
+    let pending = null;
+    let stopping = false;
+    let closing = false;
+    const close = (value) => {
+      if (closing) return;
+      closing = true;
+      d.closeDialog(value);
+    };
+    const track = (work) => (target, progress) => {
+      const controller = new AbortController();
+      abort = controller;
+      pending = work(target, progress, controller.signal).finally(() => {
+        if (abort === controller) abort = null;
+      });
+      return pending;
+    };
+    const setText = (node, text) => {
+      const inner = node.querySelector(".btn__label") ?? node;
+      if (inner.textContent !== text) inner.textContent = text;
+    };
+    const picker = updatePicker({
+      items: [item],
+      art: (one) => d.packArt(one.rom),
+      button: (onClick) => d.button({ label: " ", kind: "small", action: "update-row", onClick }),
+      kinds: { primary: "btn--primary", warn: "btn--warn", plain: "" },
+      apply: track(guard(applyOne)),
+      install: track(guard(installOne)),
+      stop: async () => true,
+      onChange: ({ busy }) => {
+        if (!go) return;
+        const done = !busy && item.state === "done";
+        if (!busy && (stopping || done)) {
+          left.disabled = true;
+          go.disabled = true;
+          if (stopping) close(done);
+          else setTimeout(() => close(true), DONE_MS);
+          return;
+        }
+        go.disabled = busy;
+        left.disabled = stopping;
+        setText(left, t(busy ? "web.btn.cancel" : "web.update.later"));
+        d.centerInk(d.el.dialog);
+      },
+    });
+    picker.node.classList.add("upick--single");
+    const cancel = () => {
+      if (!picker.busy) return close(false);
+      stopping = true;
+      left.disabled = true;
+      abort?.abort();
+    };
+    const answer = d.openDialog({
+      title: t("update.open.title"),
+      body: [t(item.kind === "full" ? "update.open.full" : "update.open.text"), picker.node],
+      kind: "pick",
+      actions: [
+        { label: t("web.update.later"), id: "update-later", run: cancel },
+        { label: t("update.btn.one"), primary: true, id: "update-go", run: () => picker.run([item]) },
+      ],
+    });
+    left = d.el.dialogActions.querySelector('[data-action="update-later"]');
+    go = d.el.dialogActions.querySelector('[data-action="update-go"]');
+    picker.refresh();
+    picker.center();
+    d.el.dialog.querySelector(".dialog__card")?.addEventListener("animationend", () => picker.center(), { once: true });
+    window.addEventListener("resize", picker.center);
+    shown = picker;
+    const result = answer.then(async (value) => {
+      window.removeEventListener("resize", picker.center);
+      if (shown === picker) shown = null;
+      if (picker.busy) {
+        stopping = true;
+        abort?.abort();
+        await pending?.catch(() => {});
+        await null;
+      }
+      d.refresh();
+      const updated = value === true || item.state === "done";
+      d.log("INFO", updated ? `실행 전 업데이트 완료 → 새 버전으로 실행 ${item.rom.gameId} ${item.to}` : `실행 전 업데이트 안 함 → 현재 버전으로 실행 ${item.rom.gameId} ${item.from}`);
+      return updated;
+    });
+    if (item.kind === "patch") picker.run([item]);
+    return result;
+  }
+
+  async function beforeLaunch(rom, { made = false, before = null } = {}) {
+    if (!rom?.gameId || !rom.version || rom.transient) return false;
+    const from = made ? " · .wgbp 로 만든 직후" : "";
+    if (shown || d.dialogOpen() || navigator.onLine === false) {
+      d.log("INFO", `실행 전 업데이트 확인 건너뜀(${navigator.onLine === false ? "오프라인" : "다른 창 표시 중"})${from} ${rom.gameId} ${rom.version}`);
+      return false;
+    }
+    const game = { key: rom.key, gameId: rom.gameId, version: rom.version, update: rom.update, rom };
+    const work = (async () => {
+      const overrides = readOverrides();
+      const source = updateSource(game, overrides);
+      if (source?.index) await versions.rememberIndex({ index: source.index, cache, log: d.log });
+      const got = await versions.newerFor(game, { overrides, cache, log: d.log });
+      if (!got.feed) {
+        if (got.why !== "source" && got.why !== "cache" && got.why !== "memory") d.log("INFO", `실행 전 업데이트 확인 · 새 버전 정보 없음(${got.why})${from} ${rom.gameId} ${rom.version}`);
+        return false;
+      }
+      const sha1 = await sha1Of(rom);
+      const plan = planUpdate(got.feed, sha1);
+      if (plan.kind === "latest") return false;
+      if (plan.kind === "none") {
+        d.log("INFO", `업데이트 경로 없음(표시 안 함)${from} ${rom.gameId} ${rom.version} → ${got.feed.version} SHA-1 ${sha1.slice(0, 8)}`);
+        return false;
+      }
+      await d.prepareArt([rom]);
+      const item = { key: rom.key, rom, feed: got.feed, plan, name: d.displayName(rom), from: rom.version, to: got.feed.version, kind: plan.kind, size: plan.size, state: "ready", stage: "", fraction: 0, reason: "", running: false };
+      items.set(rom.key, item);
+      d.log("INFO", `실행 전 업데이트 있음${from} ${rom.gameId} ${rom.version} → ${got.feed.version} (${plan.kind}${plan.steps.length ? ` ${plan.steps.length}단계` : ""} ${plan.size}바이트 · 버전 정보 ${got.why})`);
+      d.refresh();
+      await before?.();
+      return ask(item);
+    })();
+    const mine = work.catch(() => false);
+    flow = mine;
+    try {
+      return await work;
+    } catch (error) {
+      d.log("WARN", `실행 전 업데이트 확인 실패${from} ${rom.gameId} ${rom.version}: ${error?.code ?? ""} ${error?.message ?? error}`);
+      return false;
+    } finally {
+      if (flow === mine) flow = null;
+    }
+  }
+
   const patchIndex = () => (navigator.onLine === false ? null : (readOverrides()?.index ?? FEED_INDEX));
 
   function patches() {
@@ -204,6 +349,8 @@ export function createUpdater(d) {
     patches,
     check,
     open,
+    beforeLaunch,
+    versions,
     pending,
     get items() {
       return items;

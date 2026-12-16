@@ -343,11 +343,12 @@ export function createExeUpdater(d) {
     return result;
   }
 
-  async function beforeOpen(path, wgba, bytes) {
+  async function beforeOpen(path, wgba, bytes, { made = false, before = null } = {}) {
     const m = wgba?.manifest;
     if (!m?.id || !m.version) return false;
+    const from = made ? " · .wgbp 로 만든 직후" : "";
     if (shown || d.dialogOpen() || navigator.onLine === false) {
-      d.log("INFO", `파일 열기 전 업데이트 확인 건너뜀(${navigator.onLine === false ? "오프라인" : "다른 창 표시 중"}) ${m.id} ${m.version} ${path}`);
+      d.log("INFO", `파일 열기 전 업데이트 확인 건너뜀(${navigator.onLine === false ? "오프라인" : "다른 창 표시 중"})${from} ${m.id} ${m.version} ${path}`);
       return false;
     }
     const game = { gameId: m.id, version: m.version, update: m.update && typeof m.update === "object" ? { feed: String(m.update.feed ?? ""), key: String(m.update.key ?? "") } : null };
@@ -372,8 +373,9 @@ export function createExeUpdater(d) {
       const item = { key, path, gameId: m.id, names: m.name, feed: got.feed, plan, label: items.get(key)?.label ?? labelOf(wgba), name: "", from: m.version, to: got.feed.version, kind: plan.kind, size: plan.size, state: "ready", stage: "", fraction: 0, reason: "", running: false };
       items.set(key, item);
       notified.set(key, item.to);
-      d.log("INFO", `파일 열기 전 업데이트 있음 ${m.id} ${m.version} → ${got.feed.version} (${plan.kind}${plan.steps.length ? ` ${plan.steps.length}단계` : ""} ${plan.size}바이트 · 버전 정보 ${got.why}) ${path}`);
+      d.log("INFO", `파일 열기 전 업데이트 있음${from} ${m.id} ${m.version} → ${got.feed.version} (${plan.kind}${plan.steps.length ? ` ${plan.steps.length}단계` : ""} ${plan.size}바이트 · 버전 정보 ${got.why}) ${path}`);
       d.refresh();
+      await before?.();
       return ask(item);
     })();
     const mine = work.catch(() => false);
