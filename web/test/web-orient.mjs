@@ -3,7 +3,8 @@
 //    CDP 실제 터치로 눌러 그 키만 눌리는지 · 설정 창 · 도구 막대 · 패드가 화면 안에 있는지.
 // ② 돌림 방향(기기 각도 90 · 270 · 0 · 180), 잠금 성공 흉내(돌림 없음 → 크기 바뀜 / 1.5초 뒤에도 그대로면 돌림 · 자동이면 unlock · 전체 화면 바뀜 때 다시 잠금),
 //    설정 창에서 터치로 고르기 → 저장 → 다시 열어도 유지, 돌린 화면에서 설정 창 터치 스크롤.
-// ③-1 반대쪽으로 뒤집기(각도 90 → 270 · 0 → 180)는 각도가 바뀐 첫 프레임부터 새 돌림인지(rAF마다 기록).
+// ③-1 돌리기(세로 0 → 가로 90 · 가로 90 → 세로 0) · 반대쪽으로 뒤집기(90 → 270 · 0 → 180): rAF마다 각도 · 돌림 · 배율 · body 상자를 기록해
+//      바뀐 첫 프레임부터 새 돌림이고 배율 1 · 화면 크기 · 위치가 돌리기 전과 같은지.
 // ③-2 안드로이드(전체 화면이어야 잠금 성공 흉내): 설정에서 고르기 · 앱 켠 뒤 첫 터치 → 전체 화면 → 잠금, 자동이면 전체 화면 닫음,
 //      사용자가 전체 화면을 나가면 다시 보일 때까지 재진입 없음, 전체 화면에서도 거부면 닫고 멈춤, 아이폰은 전체 화면 요청 없음.
 // ③ --shots 가 있으면 아이폰 UA 여섯 화면(세 설정 × 세로 · 가로)을 3배로 찍고 한 장으로 모음(방향_3배.png).
@@ -260,7 +261,7 @@ async function lockCases() {
   }
 }
 
-async function flipCase(setting, orient, from, to, want) {
+async function flipCase(setting, orient, from, toOrient, to, want) {
   const { context, page, errors } = await open({ ua: "iphone", orient, setting, lock: "reject" });
   const cdp = await context.newCDPSession(page);
   const type = (angle) => (angle === 0 ? "portraitPrimary" : angle === 180 ? "portraitSecondary" : angle === 90 ? "landscapePrimary" : "landscapeSecondary");
@@ -269,18 +270,22 @@ async function flipCase(setting, orient, from, to, want) {
   await page.evaluate(() => {
     window.__frames = [];
     const loop = () => {
-      window.__frames.push({ a: screen.orientation.angle, deg: window.webgba.turn.deg() });
+      const b = document.body.getBoundingClientRect();
+      window.__frames.push({ a: screen.orientation.angle, w: innerWidth, deg: window.webgba.turn.deg(), s: visualViewport.scale, box: [b.left, b.top, b.width, b.height].map(Math.round).join(",") });
       if (window.__frames.length < 40) requestAnimationFrame(loop);
     };
     requestAnimationFrame(loop);
   });
   await page.waitForTimeout(60);
-  await cdp.send("Emulation.setDeviceMetricsOverride", { ...SIZE[orient], deviceScaleFactor: 3, mobile: true, screenOrientation: { type: type(to), angle: to } });
+  await cdp.send("Emulation.setDeviceMetricsOverride", { ...SIZE[toOrient], deviceScaleFactor: 3, mobile: true, screenOrientation: { type: type(to), angle: to } });
   await page.waitForTimeout(500);
   const frames = await page.evaluate(() => window.__frames);
-  const after = frames.filter((f) => f.a === to);
+  const before = frames.find((f) => f.a === from);
+  const after = frames.filter((f) => f.a === to && f.w === SIZE[toOrient].width);
   const wrong = after.filter((f) => f.deg !== want).length;
-  ok(`[반대쪽으로 뒤집기] ${SET_NAME[setting]} · 기기 각도 ${from} → ${to}: 각도가 바뀐 첫 프레임부터 돌림 ${want}(엉뚱한 방향 프레임 0)`, after.length > 3 && wrong === 0 && !errors.length, `바뀐 뒤 프레임 ${after.length}개 · 엉뚱한 방향 ${wrong}개 · 처음 ${after.slice(0, 4).map((f) => f.deg).join(",")}`);
+  const moved = after.filter((f) => f.s !== 1 || f.box !== before?.box).length;
+  const title = orient === toOrient ? "반대쪽으로 뒤집기" : "돌리기";
+  ok(`[${title}] ${SET_NAME[setting]} · ${ORIENT_NAME[orient]} 각도 ${from} → ${ORIENT_NAME[toOrient]} 각도 ${to}: 바뀐 첫 프레임부터 돌림 ${want} · 배율 1 · 화면 크기 · 위치 그대로(다른 프레임 0)`, after.length > 3 && wrong === 0 && moved === 0 && !errors.length, `바뀐 뒤 프레임 ${after.length}개 · 엉뚱한 방향 ${wrong}개 · 배율 · 크기 · 위치 다름 ${moved}개 · 돌리기 전 ${before?.box} · 처음 ${after.slice(0, 3).map((f) => `${f.deg}/${f.s}/${f.box}`).join(" ")}`);
   await context.close();
 }
 
@@ -408,8 +413,10 @@ try {
   await angleCase("portrait", "landscape", "landscapeSecondary", 270, 90);
   await angleCase("landscape", "portrait", "portraitPrimary", 0, 90);
   await angleCase("landscape", "portrait", "portraitSecondary", 180, -90);
-  await flipCase("portrait", "landscape", 90, 270, 90);
-  await flipCase("landscape", "portrait", 0, 180, -90);
+  await flipCase("portrait", "portrait", 0, "landscape", 90, -90);
+  await flipCase("landscape", "landscape", 90, "portrait", 0, 90);
+  await flipCase("portrait", "landscape", 90, "landscape", 270, 90);
+  await flipCase("landscape", "portrait", 0, "portrait", 180, -90);
   await lockCases();
   await fullCases();
   await flowCase();
