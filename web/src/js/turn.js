@@ -16,6 +16,10 @@ let waitUntil = 0;
 let lockSeq = 0;
 let settleTimer = 0;
 let installed = false;
+let fullOurs = false;
+let fullArmed = false;
+let fullDeclined = false;
+let fullFailed = false;
 let realBox = null;
 
 export const turnMode = (value) => (TURN_MODES.includes(value) ? value : "auto");
@@ -171,12 +175,12 @@ async function tryLock() {
   const seq = ++lockSeq;
   const api = typeof screen !== "undefined" ? screen.orientation : null;
   if (target && typeof api?.lock === "function") {
-    settle(target);
+    if (!deg) settle(target);
     try {
       await api.lock(target);
       if (seq === lockSeq && want() === target) {
         locked = target;
-        settle(target);
+        if (!deg) settle(target);
       } else if (mode === "auto" && !locked) {
         try {
           api.unlock();
@@ -186,6 +190,10 @@ async function tryLock() {
       if (seq === lockSeq) {
         locked = "";
         settle("");
+        if (isFull() && fullOurs) {
+          fullFailed = true;
+          leaveFull();
+        } else needFull();
       }
     }
   }
@@ -203,8 +211,46 @@ export function refreshTurn() {
   else tryLock();
 }
 
+const isFull = () => Boolean(document.fullscreenElement ?? document.webkitFullscreenElement);
+const canFull = () => /Android/i.test(navigator.userAgent) && typeof screen.orientation?.lock === "function" && Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+
+const fullUsable = () => Boolean(want()) && locked !== want() && !isFull() && !fullDeclined && !fullFailed && canFull();
+
+function enterFull() {
+  fullArmed = false;
+  if (!fullUsable()) return;
+  const root = document.documentElement;
+  const enter = root.requestFullscreen ?? root.webkitRequestFullscreen;
+  fullOurs = true;
+  try {
+    enter.call(root, { navigationUI: "hide" })?.catch?.(() => {
+      fullOurs = false;
+    });
+  } catch {
+    fullOurs = false;
+  }
+}
+
+function needFull() {
+  if (!fullUsable()) return;
+  if (navigator.userActivation?.isActive ?? true) enterFull();
+  else fullArmed = true;
+}
+
+function leaveFull() {
+  fullArmed = false;
+  if (!fullOurs) return;
+  fullOurs = false;
+  if (!isFull()) return;
+  try {
+    (document.exitFullscreen ?? document.webkitExitFullscreen).call(document)?.catch?.(() => {});
+  } catch {}
+}
+
 export function setTurnMode(value) {
   mode = turnMode(value);
+  if (mode === "auto") leaveFull();
+  else fullDeclined = false;
   refreshTurn();
 }
 
@@ -218,10 +264,19 @@ export function startTurn({ mode: first = "auto", isBlocked = () => false, onCha
     installed = true;
     patchRects();
     patchEvents();
+    const turnNow = () => {
+      apply();
+      requestAnimationFrame(apply);
+      setTimeout(apply, 250);
+    };
     window.addEventListener("resize", apply);
-    window.addEventListener("orientationchange", () => setTimeout(apply, 120));
-    screen.orientation?.addEventListener?.("change", () => setTimeout(apply, 60));
+    window.addEventListener("orientationchange", turnNow);
+    screen.orientation?.addEventListener?.("change", turnNow);
     const onFull = () => {
+      if (!isFull()) {
+        if (want()) fullDeclined = true;
+        fullOurs = false;
+      }
       locked = "";
       if (want()) tryLock();
       else apply();
@@ -229,8 +284,14 @@ export function startTurn({ mode: first = "auto", isBlocked = () => false, onCha
     document.addEventListener("fullscreenchange", onFull);
     document.addEventListener("webkitfullscreenchange", onFull);
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && want() && !locked) tryLock();
+      if (document.visibilityState !== "visible") return;
+      fullDeclined = false;
+      if (want() && !locked) tryLock();
     });
+    const onGesture = (event) => {
+      if (fullArmed && event.isTrusted) enterFull();
+    };
+    for (const type of ["pointerup", "touchend", "keydown"]) window.addEventListener(type, onGesture, { capture: true, passive: true });
   }
   refreshTurn();
 }
