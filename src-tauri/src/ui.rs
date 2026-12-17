@@ -193,21 +193,38 @@ fn place_core<R: Runtime>(app: &AppHandle<R>) {
         let placed = std::fs::read_to_string(record.with_extension(fingerprint_tag(name))).ok();
         let current = std::fs::read(&target).ok().map(|b| fingerprint(&b));
 
-        let write = match (&current, &placed) {
-            (None, _) => true,
-            (Some(now), Some(before)) => now == before.trim() && now != &ours,
-            (Some(_), None) => false,
-        };
+        let official = if name == CORE_FILE { OFFICIAL_CORES } else { &[] };
+        let write = should_place(current.as_deref(), placed.as_deref(), &ours, official);
         if write {
             if let Some(parent) = target.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
             if std::fs::write(&target, &asset.bytes).is_ok() {
                 let _ = std::fs::write(record.with_extension(fingerprint_tag(name)), &ours);
+                if current.is_some() {
+                    crate::logging::write("INFO", &format!("[코어] {name} 을 이 버전의 것으로 바꿨습니다 ({} → {ours})", current.as_deref().unwrap_or("")));
+                }
             }
+        } else if current.as_deref().is_some_and(|now| now != ours) {
+            crate::logging::write("INFO", &format!("[코어] {name} 은 사람이 바꿔 넣은 파일로 보고 그대로 둡니다 ({})", current.as_deref().unwrap_or("")));
         } else if current.as_deref() == Some(ours.as_str()) && placed.is_none() {
             let _ = std::fs::write(record.with_extension(fingerprint_tag(name)), &ours);
         }
+    }
+}
+
+/// 지난 버전들이 내놓은 공식 코어의 지문(`fingerprint`). 놓기 기록이 맞지 않아도(옛 판이 기록을 남기지 못한 경우 등) 이 파일이면
+/// 앱이 놓은 것으로 보고 새 판으로 바꾼다 — 사람이 바꿔 넣은 코어만 그대로 둔다. 코어를 바꿔 내놓을 때 이전 코어의 지문을 더한다.
+const OFFICIAL_CORES: &[&str] = &[
+    "7f5d82b87a3eade3-580584", // 2026-10-27 첫 공개
+    "3242795c8f503df6-725311", // 2026-11-02 GB·GBC (0.5.1 ~ 0.15.2)
+];
+
+/// 놓을지: 없으면 놓음. 있으면 이 판의 것이 아니고, 앱이 놓은 것(기록과 같음 · 지난 공식 코어)일 때만 바꿈.
+fn should_place(current: Option<&str>, placed: Option<&str>, ours: &str, official: &[&str]) -> bool {
+    match current {
+        None => true,
+        Some(now) => now != ours && (placed.is_some_and(|before| before.trim() == now) || official.contains(&now)),
     }
 }
 
@@ -451,5 +468,19 @@ mod tests {
     fn fnv_is_stable() {
         assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
         assert_eq!(format!("{:016x}", fnv1a(b"a")), "af63dc4c8601ec8c");
+    }
+
+    #[test]
+    fn place_core_replaces_official_old_core_but_keeps_custom() {
+        let ours = "new-3";
+        let official = &["old-1", "old-2"];
+        assert!(should_place(None, None, ours, official));
+        assert!(should_place(Some("old-1"), Some("old-1"), ours, official));
+        // 기록은 첫 공개 코어인데 파일은 11-02 공식 코어(사용자 폴더에서 실제로 있던 상태)
+        assert!(should_place(Some("old-2"), Some("old-1"), ours, official));
+        assert!(should_place(Some("old-2"), None, ours, official));
+        assert!(!should_place(Some("custom-9"), Some("old-1"), ours, official));
+        assert!(!should_place(Some("custom-9"), None, ours, official));
+        assert!(!should_place(Some(ours), Some("old-1"), ours, official));
     }
 }
