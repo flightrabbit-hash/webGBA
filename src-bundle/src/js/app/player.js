@@ -18,6 +18,11 @@ const FAST_FILL_SPAN = 0.05;
 const FAST_FILL_POLL_MS = 100;
 const BGM_QUEUE = 8192;
 const BGM_SPILL_FRAMES = 2;
+const BGM_LIVE_FRAMES = 30;
+const GRAIN_HOP = 512;
+const GRAIN_CAP = 32768;
+const GRAIN_ONSET = 0.02;
+const GRAIN_WINDOW = Float32Array.from({ length: GRAIN_HOP * 2 }, (_, i) => 0.5 - 0.5 * Math.cos((Math.PI * i) / GRAIN_HOP));
 const SAVE_DELAY_MS = 1000;
 const POINTER_BUTTONS = 7;
 const POINTER_WHEEL_STEP = 40;
@@ -373,6 +378,8 @@ export class Player {
     this.fastMute = false;
     this.bgm1x = BGM1X_DEFAULT;
     this.bgmSent = 0;
+    this.bgmLive = 0;
+    this.grain = null;
     this.bgmQ = { buf: new Float32Array(BGM_QUEUE * 2), n: 0 };
     this.dpadMode = DPAD_DEFAULT;
     this.held = 0;
@@ -1067,6 +1074,8 @@ export class Player {
     this.padPrev = 0;
     this.padNow = 0;
     this.bgmSent = 0;
+    this.bgmLive = 0;
+    this.grain = null;
     this.bgmQ.n = 0;
     this.pace = { speed: 1, emu: 0, real: 0 };
     this.frameCost = 0;
@@ -1174,6 +1183,7 @@ export class Player {
       pace.emu = speed * FRAME_MS * 2;
       pace.real = FRAME_MS * 2;
       this.squeeze = { at: 0, l: 0, r: 0, n: 0 };
+      this.grain = null;
       this.audio?.node.port.postMessage({ trim: 0.04 });
       if (this.audio) this.audio.fill = -1;
     }
@@ -1205,11 +1215,13 @@ export class Player {
     const want = this.bgm1x && this.audio && host?.canBgm ? Math.max(1, factor) : 0;
     if (host?.canBgm) host.setBgmPace(want);
     if (!want && this.bgmSent) this.spillBgm(true);
+    if (!want) this.bgmLive = 0;
     this.bgmSent = want;
     return want > 0;
   }
 
   takeBgm(samples) {
+    this.bgmLive = samples ? BGM_LIVE_FRAMES : Math.max(0, this.bgmLive - 1);
     if (!samples) return;
     const q = this.bgmQ;
     const pairs = samples.length >> 1;
@@ -1248,6 +1260,72 @@ export class Player {
     this.audio.node.port.postMessage(out, [out.buffer]);
   }
 
+  squeezeKeep(samples, factor) {
+    const H = GRAIN_HOP;
+    const W = H * 2;
+    const step = H * factor;
+    let g = this.grain;
+    if (!g) g = this.grain = { buf: new Float32Array(GRAIN_CAP * 2), n: 0, src: 0, acc: new Float32Array(W * 2), debt: 0, last: -1 };
+    const pairs = Math.min(samples.length >> 1, GRAIN_CAP);
+    if (g.n + pairs > GRAIN_CAP) this.grainShift(g, g.n + pairs - GRAIN_CAP);
+    g.buf.set(samples.subarray(samples.length - pairs * 2), g.n * 2);
+    g.n += pairs;
+    const out = new Float32Array((Math.ceil(g.n / H) + 1) * H * 2);
+    let o = 0;
+    for (;;) {
+      const s0 = Math.floor(g.src);
+      if (s0 + Math.max(W, Math.ceil(step + H) + H) > g.n) break;
+      for (let j = 0; j < W; j++) {
+        const w = GRAIN_WINDOW[j];
+        g.acc[j * 2] += g.buf[(s0 + j) * 2] * w;
+        g.acc[j * 2 + 1] += g.buf[(s0 + j) * 2 + 1] * w;
+      }
+      out.set(g.acc.subarray(0, H * 2), o);
+      o += H * 2;
+      g.acc.copyWithin(0, H * 2);
+      g.acc.fill(0, H * 2);
+      const pay = Math.min(g.debt, H);
+      let next = g.src + step + pay;
+      g.debt -= pay;
+      const p = g.debt < step * 4 ? this.grainOnset(g, Math.max(s0 + H, g.last + 64), Math.floor(next) + H) : -1;
+      if (p >= 0) {
+        const snap = Math.max(g.src + H, p - H);
+        if (snap < next) {
+          g.debt += next - snap;
+          next = snap;
+        }
+        g.last = p;
+      }
+      g.src = next;
+    }
+    this.grainShift(g, Math.floor(g.src));
+    return out.subarray(0, o);
+  }
+
+  grainShift(g, k) {
+    if (k <= 0) return;
+    k = Math.min(k, g.n);
+    g.buf.copyWithin(0, k * 2, g.n * 2);
+    g.n -= k;
+    g.src = Math.max(0, g.src - k);
+    g.last -= k;
+  }
+
+  grainOnset(g, from, to) {
+    const peak = (a) => {
+      let m = 0;
+      for (let i = a * 2; i < (a + 64) * 2; i++) m = Math.max(m, Math.abs(g.buf[i]));
+      return m;
+    };
+    let prev = from >= 64 ? peak(from - 64) : 0;
+    for (let b = from; b + 64 <= Math.min(to, g.n); b += 64) {
+      const m = peak(b);
+      if (m > GRAIN_ONSET && m > prev * 4) return b;
+      prev = m;
+    }
+    return -1;
+  }
+
   playAudio(samples, factor) {
     const port = this.audio.node.port;
     if (factor <= 1) {
@@ -1256,6 +1334,13 @@ export class Player {
       return;
     }
     if (this.fastMute) return;
+    if (this.bgmLive > 0) {
+      const kept = this.squeezeKeep(samples, factor);
+      if (this.bgmQ.n) this.mixBgm(kept, kept.length);
+      if (kept.length) port.postMessage(kept, [kept.buffer]);
+      return;
+    }
+    this.grain = null;
     const s = this.squeeze;
     const out = new Float32Array(Math.ceil(samples.length / 2 / factor + 1) * 2);
     let o = 0;

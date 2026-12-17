@@ -334,6 +334,35 @@ async function fakeSuite() {
     check(`가짜 코어(mGBA 방식 · 1배속에도 대신 연주) ${speed}배 켬: BGM 박자 ${r.bgm.toFixed(3)}s(기대 ${beat.toFixed(3)}) · 효과음 ${r.se.toFixed(3)}s(기대 ${(se / speed).toFixed(3)}) · 끊김 ${r.dryMs.toFixed(0)}ms`,
       near(r.bgm, beat) && near(r.se, se / speed) && r.dryMs < 20 && r.st.paces.every((v) => v >= 256), `게임 ${r.reached.toFixed(2)}배 · 내보낸 표본/실제 시간 ${r.ratio.toFixed(3)}`);
   }
+  // 효과음(가짜 1320Hz)의 음높이: BGM 이 따로 오는 4배 켬 = 그대로(1배와 같음), 끔 = 지금처럼 4배(빨리 감기로 줄임)
+  const seHz = (stream, lo, hi) => {
+    const N = 4096;
+    const acc = new Float64Array(N / 2);
+    for (let at = SR; at + N <= stream.length / 2; at += N / 2) {
+      const re = new Float64Array(N);
+      const im = new Float64Array(N);
+      for (let i = 0; i < N; i++) re[i] = stream[(at + i) * 2] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
+      fft(re, im);
+      for (let k = 0; k < N / 2; k++) acc[k] += re[k] * re[k] + im[k] * im[k];
+    }
+    let best = 0;
+    for (let k = Math.ceil((lo * N) / SR); k < Math.floor((hi * N) / SR); k++) if (acc[k] > acc[best]) best = k;
+    return (best * SR) / N;
+  };
+  for (const mirror of [false, true]) {
+    const onHz = seHz((await fakeRun({ speed: 4, bgm1x: true, tone: true, seconds: 8, mirror })).stream, 1000, 3000);
+    const offHz = seHz((await fakeRun({ speed: 4, bgm1x: false, tone: true, seconds: 8, mirror })).stream, 4000, 8000);
+    check(`효과음 음높이(${mirror ? "mGBA 방식" : "포트 방식"}, BGM 음과 겹치지 않는 대역에서): 4배 켬 ${onHz.toFixed(0)}Hz(기대 1320 — 음높이 그대로, 길이는 게임 빠르기) · 4배 끔 ${offHz.toFixed(0)}Hz(기대 5280 — 지금 그대로)`,
+      Math.abs(onHz / 1320 - 1) < 0.03 && Math.abs(offHz / 5280 - 1) < 0.03);
+  }
+  // 아주 짧은 효과음(64표본 = 1.3ms 펄스, 30프레임마다)이 음높이를 지키며 줄일 때 하나도 빠지지 않음
+  for (const mirror of [false, true]) {
+    const r = await fakeRun({ speed: 4, bgm1x: true, mirror, seconds: 12 });
+    const got = onsets(r.stream, 1, SR).length;
+    const want = Math.floor(r.st.game / SE_FRAMES);
+    const expect = (11 * 4 * 59.7275) / SE_FRAMES;
+    check(`짧은 효과음 빠짐 없음(${mirror ? "mGBA 방식" : "포트 방식"} 4배 켬): 출력 ${got}번 · 기대 약 ${expect.toFixed(0)}번(1초 뒤 11초)`, Math.abs(got - expect) <= 2, `게임에서 낸 횟수 ${want}`);
+  }
   const off = await fakeRun({ speed: 4, bgm1x: false, bgm: false });
   const on = await fakeRun({ speed: 4, bgm1x: true, bgm: false });
   check("Web_Bgm* 없는 코어(mGBA 코어 · 옛 포트): 켬 = 끔(소리 바이트까지 같음)", digest(off.stream) === digest(on.stream), `${digest(off.stream)} / ${digest(on.stream)}`);
