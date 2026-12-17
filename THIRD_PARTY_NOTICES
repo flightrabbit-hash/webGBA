@@ -79,6 +79,23 @@ mGBA
     inih      bin/core/licenses/inih-LICENSE.txt
   (저장소에서는 / in the repository: src-bundle/bin/core/licenses/)
 
+ff-bgm1x 공용 모듈 (빨리 감기 중 BGM 1배속 / keep BGM at 1x while fast forwarding)
+  Copyright (c) ff-bgm1x authors (emu-bgm1x)
+  https://github.com/emu-bgm1x/ff-audio1x · tag 2026.11.20 ·
+  commit 0c0ff029038c3ab38c84325d4a764990e232e346 · mgba/module/src/ffbgm-common/
+
+  core/third_party/ff-bgm1x/ 의 9개 파일(rom · mp2k_engine · bgm_mirror ·
+  sound_catalog · winutil)을 고치지 않고 넣어 mgba_core.wasm 에 함께 묶습니다.
+  MPL-2.0 을 따르며 소스는 이 저장소의 그 폴더에 있습니다. webGBA 의 연결부
+  (core/src/webgba_bgm.cpp)는 MIT 입니다.
+
+  Nine unmodified files (rom · mp2k_engine · bgm_mirror · sound_catalog · winutil)
+  in core/third_party/ff-bgm1x/ are linked into mgba_core.wasm. They are under
+  MPL-2.0; their source is in that folder of this repository. The webGBA glue
+  (core/src/webgba_bgm.cpp) is MIT.
+
+  전문 / full text: bin/core/licenses/ff-bgm1x-LICENSE.txt (MPL-2.0)
+
 wie (wmba 공용 엔진 / shared wmba engine)
   Copyright 2020 Inseok Lee
   https://github.com/dlunch/wie

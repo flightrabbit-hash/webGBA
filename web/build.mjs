@@ -21,7 +21,7 @@ const out = path.resolve(args.find((a) => !a.startsWith("--")) ?? path.join(web,
 
 const SHARED = ["app/player.js", "app/game-shot.js", "app/hotkeys.js", "app/patch-loader.js", "app/zip-pick.js", "app/update-pick.js", "app/patch-pick.js", "core/patch-offer.js", "app/admin-ui.js", "core/admin.js", "core/wgba-update.js", "core/update-worker.js", "core/deflate-worker.js", "app/net-window.js", "app/board-panel.js", "core/net/board.js", "core/net/lan.js", "core/net/ice.js","core/net/session.js", "core/net/net-host.js", "core/net/qr.js", "core/net/signal.js", "core/web-host.js", "core/gpu-bridge.js", "core/rom-kind.js", "core/wgbp.js", "core/zip.js", "core/wgba-format.js", "core/screen-filter.js", "core/filter-shaders.js", "app/screen-filter-ui.js", "core/wgba-read.js", "core/hash-worker.js", "core/lang-text.js", "core/script-host.js", "core/core-cache.js", "core/runner.js", "core/text-input.js", "core/cheonjiin.js", "core/patch-worker.js", "shell/i18n.js", "shell/theme.js", "vendor/pako.js", "vendor/jsqr.js"];
 const LANGS = ["ko", "en", "ja"];
-const LICENSES = ["mgba-LICENSE.txt", "blip_buf-LICENSE.txt", "inih-LICENSE.txt", "pako-LICENSE.txt", "jsqr-LICENSE.txt"];
+const LICENSES = ["mgba-LICENSE.txt", "blip_buf-LICENSE.txt", "inih-LICENSE.txt", "ff-bgm1x-LICENSE.txt", "pako-LICENSE.txt", "jsqr-LICENSE.txt"];
 
 const fail = (text) => {
   console.error(`웹 빌드 실패: ${text}`);

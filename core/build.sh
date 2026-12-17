@@ -37,10 +37,18 @@ emmake make -j"$(nproc)" mgba > /work/out/make.log
 popd > /dev/null
 
 # 포트 웹 빌드와 같은 모양: 글루 .js 는 버리고 .wasm 만 쓴다. 바깥 함수는 기본 몇 개만 남게 파일 시스템을 끈다.
-emcc -O2 \
-	-I "/work/${SRC}/include" -I "/work/${BUILD}/include" \
-	-D_GNU_SOURCE -DM_CORE_GB -DM_CORE_GBA -DDISABLE_THREADING \
-	src/webgba_core.c src/host_stubs.c "${BUILD}/libmgba.a" \
+# 빨리 감기 중 BGM 1배속(설계 45절): src/webgba_bgm.cpp + ff-bgm1x 공용 모듈(third_party/ff-bgm1x, MPL-2.0, 고치지 않음)을 C++ 로 함께 묶는다.
+OBJ=build/obj
+rm -rf "$OBJ"
+mkdir -p "$OBJ"
+FLAGS="-O2 -I /work/${SRC}/include -I /work/${BUILD}/include -D_GNU_SOURCE -DM_CORE_GB -DM_CORE_GBA -DDISABLE_THREADING"
+emcc $FLAGS -c src/webgba_core.c -o "$OBJ/webgba_core.o"
+emcc $FLAGS -c src/host_stubs.c -o "$OBJ/host_stubs.o"
+for f in src/webgba_bgm.cpp third_party/ff-bgm1x/rom.cpp third_party/ff-bgm1x/mp2k_engine.cpp third_party/ff-bgm1x/bgm_mirror.cpp third_party/ff-bgm1x/sound_catalog.cpp; do
+	em++ $FLAGS -std=c++17 -fno-exceptions -fno-rtti -I third_party/ff-bgm1x -c "$f" -o "$OBJ/$(basename "${f%.cpp}").o"
+done
+em++ -O2 -fno-exceptions -fno-rtti \
+	"$OBJ"/*.o "${BUILD}/libmgba.a" \
 	-o out/glue/mgba_core.js \
 	--no-entry \
 	-sENVIRONMENT=web \
@@ -51,4 +59,5 @@ mv out/glue/mgba_core.wasm out/mgba_core.wasm
 cp "/work/${SRC}/LICENSE" out/mgba-LICENSE.txt
 cp "/work/${SRC}/src/third-party/blip_buf/license.txt" out/blip_buf-LICENSE.txt
 cp "/work/${SRC}/src/third-party/inih/LICENSE.txt" out/inih-LICENSE.txt
+cp third_party/ff-bgm1x/LICENSE out/ff-bgm1x-LICENSE.txt
 ls -la out/mgba_core.wasm

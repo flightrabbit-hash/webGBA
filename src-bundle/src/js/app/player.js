@@ -1202,7 +1202,7 @@ export class Player {
 
   bgmPace(factor) {
     const host = this.host;
-    const want = factor > 1 && this.bgm1x && this.audio && host?.canBgm ? factor : 0;
+    const want = this.bgm1x && this.audio && host?.canBgm ? Math.max(1, factor) : 0;
     if (host?.canBgm) host.setBgmPace(want);
     if (!want && this.bgmSent) this.spillBgm(true);
     this.bgmSent = want;
@@ -1251,6 +1251,7 @@ export class Player {
   playAudio(samples, factor) {
     const port = this.audio.node.port;
     if (factor <= 1) {
+      if (this.bgmQ.n) this.mixBgm(samples, samples.length);
       port.postMessage(samples, [samples.buffer]);
       return;
     }
@@ -1339,7 +1340,7 @@ export class Player {
     this.rsPadTick();
     const fast = speed > 1;
     const squeeze = fast ? this.fillAdjust(this.audioFactor(speed), now) : this.audioFactor(speed);
-    const bgm = this.bgmPace(fast && !this.fastMute ? squeeze : 0);
+    const bgm = this.bgmPace(fast && !this.fastMute ? squeeze : 1) && !(fast && this.fastMute);
     const budget = fast ? Math.min(FAST_BUDGET_MAX_MS, Math.max(FAST_BUDGET_MIN_MS, this.vsync * FAST_BUDGET_PART)) : 0;
     const tickStart = fast ? performance.now() : 0;
     let ran = 0;

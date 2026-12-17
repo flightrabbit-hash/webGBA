@@ -504,8 +504,8 @@ chunk `manifest`는 UTF-8 JSON 객체 한 개입니다(BOM 없음, 64KB 이하).
 | `Web_StateSize()` · `Web_StateSave(at)` · `Web_StateLoad(at)` · `Web_Alloc(n)` · `Web_Free(at)` · `Web_StateUsed()` | | 퀵슬롯(상태 저장). 앞의 다섯 개가 모두 있어야 활성화. `Web_StateUsed`가 있으면 사용한 길이만 보관(불러올 때 나머지를 0으로 채움). 불러온 뒤 세이브 버퍼(`Web_GetFlash`)가 바뀌었으면 호스트가 불러오기 전 내용으로 되돌려 둠 — 게임 안 세이브는 퀵슬롯으로 되돌아가지 않음(mGBA 기본과 같음, `Web_StateLoadedKind` 2 제외) |
 | `Web_Pointer(x, y, buttons, wheel)` · `Web_PointerWanted()` | | 마우스: 게임 픽셀 좌표(화면 밖이면 -1), `MouseEvent.buttons`, 휠 칸 수 / 1이면 현재 마우스 사용 중 |
 | `Web_RenderSkip()` | | 다음 `Web_RunFrame` 한 번은 화면을 그리지 않음(프레임 버퍼는 이전 그림 그대로, 게임 진행은 동일). 호스트는 한 번의 화면 갱신에 여러 프레임을 실행할 때 마지막 프레임 전까지 호출(빨리 감기 · GPU 그리기 게임 제외). 느린 기기의 따라잡기 비용 절감 |
-| `Web_BgmPace(pace)` | | 빨리 감기 중 BGM 1배속(설정 「빨리 감기 중 BGM 1배속」). `pace` = 호스트가 게임 소리를 줄이는 비율 × 256(배경 음악을 이만큼의 게임 프레임에 한 번만 진행), 0 = 게임과 같이(기본). 호스트는 화면 갱신마다 지금 값을 보냄 |
-| `Web_GetBgmBuffer()`·`Web_GetBgmCount()` | | `pace` 가 0 이 아닐 때 지난 `Web_RunFrame` 의 배경 음악 소리(float32 스테레오 interleaved, 실제 시간 길이) · 개수. 호스트는 이것을 줄이지 않고, 줄인 게임 소리(효과음 등)에 더함. 세 함수가 모두 있어야 씀 |
+| `Web_BgmPace(pace)` | | 빨리 감기 중 BGM 1배속(설정 「빨리 감기 중 BGM 1배속」). `pace` = 호스트가 게임 소리를 줄이는 비율 × 256(배경 음악을 이만큼의 게임 프레임에 한 번만 진행). 호스트는 화면 갱신마다 지금 값을 보냄: 빨리 감기 중 = 비율 × 256, 설정 켬인데 빨리 감기 아님 = 256, 설정 끔 = 0. 256 이하를 게임과 같이(원래 동작)로 봐도 되고, mGBA 코어처럼 256 이상이면 늘 따로 연주해도 됨 |
+| `Web_GetBgmBuffer()`·`Web_GetBgmCount()` | | 따로 낼 때 지난 `Web_RunFrame` 의 배경 음악 소리(float32 스테레오 interleaved, 실제 시간 길이) · 개수. 호스트는 이것을 줄이지 않고, 줄인 게임 소리(효과음 등)에 더함. 세 함수가 모두 있어야 씀 |
 | `Web_AutoFireOff()` → i32 | | 1이면 지금 연사를 적용하지 않음 — 호스트가 누르고 있는 버튼을 누른 그대로 전달(메뉴·배틀처럼 연사가 방해되는 화면). 연사가 켜져 있고 연사 버튼을 누르고 있을 때 `Web_RunFrame` 전마다 조회. 없으면 항상 연사([5.2](#52-role-기본값)) |
 | `Web_GetHaltReason()` · `Web_GetTitle()` · `Web_SetTimeZone(sec)` | | 정지 사유 문자열(NUL 종료) 주소 / 제목 / 시간대 오프셋(UTC 기준 동쪽 방향, 초) |
 | `Web_Net*` | | 멀티플레이 — [7장](#7-멀티플레이)(7.3, 상태 표 `Web_NetBoard` 7.9.2) |

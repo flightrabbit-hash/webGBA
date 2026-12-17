@@ -184,6 +184,7 @@ fn place_core<R: Runtime>(app: &AppHandle<R>) {
         "licenses/mgba-LICENSE.txt",
         "licenses/blip_buf-LICENSE.txt",
         "licenses/inih-LICENSE.txt",
+        "licenses/ff-bgm1x-LICENSE.txt",
     ];
     for name in names {
         let Some(asset) = app.asset_resolver().get(format!("/bin/core/{name}")) else { continue };

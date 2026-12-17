@@ -5,6 +5,7 @@
 //   세이브: Web_GetFlash(128KB 버퍼) · Web_FlashClear · Web_TakeFlashDirty · Web_GetSaveSize · Web_SetSaveSize
 //   추가(포트에 없음): Web_RomBuffer(size) · Web_Reset · Web_State* · Web_Alloc/Free · Web_GetTitle/Code
 //                      Web_GetScreenWidth/Height(지금 게임의 화면 크기) · Web_GetSystem(0 GBA · 1 GB · 2 GBC 모드)
+//   빨리 감기 중 BGM 1배속: Web_BgmPace · Web_GetBgmBuffer · Web_GetBgmCount(webgba_bgm.cpp, 설계 45절)
 // 롬은 Web_RomBuffer 가 준 자리에 호스트가 쓴다(포트는 0x08000000 고정). 세이브는 Web_GetFlash 버퍼에 쓰고
 // Web_SetSaveSize 로 크기를 알린 뒤 Web_Init 을 부른다. GB·GBC 는 확장자가 아니라 롬 머리로 고른다(isGbRom).
 #include <stdbool.h>
@@ -22,6 +23,8 @@
 #include <mgba/gb/core.h>
 #include <mgba/gba/core.h>
 #include <mgba-util/vfs.h>
+
+#include "webgba_bgm.h"
 
 #define WIDTH 240
 #define HEIGHT 160
@@ -87,6 +90,7 @@ static void applyAudioRate(void) {
 }
 
 static void unload(void) {
+	webgbaBgmUnload();
 	if (sCore) {
 		sCore->unloadROM(sCore);
 		sCore->deinit(sCore);
@@ -230,6 +234,7 @@ EMSCRIPTEN_KEEPALIVE int Web_Init(void) {
 	memset(sCode, 0, sizeof(sCode));
 	core->getGameTitle(core, sTitle);
 	core->getGameCode(core, sCode);
+	webgbaBgmLoad(core, sRom, sRomSize, gb);
 	return 1;
 }
 
@@ -237,6 +242,7 @@ EMSCRIPTEN_KEEPALIVE void Web_Reset(void) {
 	if (sCore) {
 		sCore->reset(sCore);
 		sAudioCount = 0;
+		webgbaBgmReset();
 	}
 }
 
@@ -263,6 +269,7 @@ EMSCRIPTEN_KEEPALIVE int Web_RunFrame(uint32_t keys) {
 	sCore->setKeys(sCore, keys & (sSystem ? 0xFF : 0x3FF));
 	sCore->runFrame(sCore);
 	drainAudio();
+	webgbaBgmFrame();
 	return 1;
 }
 
@@ -300,6 +307,7 @@ EMSCRIPTEN_KEEPALIVE void Web_SetAudioRate(int rate) {
 	if (rate > 0) {
 		sAudioRate = rate;
 		applyAudioRate();
+		webgbaBgmRate(rate);
 	}
 }
 
@@ -328,6 +336,7 @@ EMSCRIPTEN_KEEPALIVE int Web_StateLoad(const void* in) {
 		return 0;
 	}
 	sAudioCount = 0;
+	webgbaBgmReset();
 	return 1;
 }
 

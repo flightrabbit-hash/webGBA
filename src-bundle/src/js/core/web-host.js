@@ -364,7 +364,7 @@ class WebHost {
   }
 
   setBgmPace(factor) {
-    if (this.canBgm) this.ex.Web_BgmPace(factor > 1 ? Math.round(factor * 256) : 0);
+    if (this.canBgm) this.ex.Web_BgmPace(factor >= 1 ? Math.round(factor * 256) : 0);
   }
 
   bgmAudio() {

@@ -34,7 +34,7 @@ if (done.error || done.status !== 0) {
 
 fs.mkdirSync(path.join(dest, "licenses"), { recursive: true });
 fs.copyFileSync(path.join(out, "mgba_core.wasm"), path.join(dest, "mgba_core.wasm"));
-for (const name of ["mgba-LICENSE.txt", "blip_buf-LICENSE.txt", "inih-LICENSE.txt"]) {
+for (const name of ["mgba-LICENSE.txt", "blip_buf-LICENSE.txt", "inih-LICENSE.txt", "ff-bgm1x-LICENSE.txt"]) {
   fs.copyFileSync(path.join(out, name), path.join(dest, "licenses", name));
 }
 
