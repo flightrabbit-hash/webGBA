@@ -272,6 +272,7 @@ export const DEFAULT_PREFS = {
   volume: 0.8,
   gameSpeed: 1,
   fastMute: false,
+  bgm1x: true,
   dpadMode: "latest",
   pauseWhenHidden: true,
   wakeLock: true,

@@ -16,6 +16,8 @@ const FAST_FILL_TARGET = 0.05;
 const FAST_FILL_GAIN = 2;
 const FAST_FILL_SPAN = 0.05;
 const FAST_FILL_POLL_MS = 100;
+const BGM_QUEUE = 8192;
+const BGM_SPILL_FRAMES = 2;
 const SAVE_DELAY_MS = 1000;
 const POINTER_BUTTONS = 7;
 const POINTER_WHEEL_STEP = 40;
@@ -95,6 +97,7 @@ export function macroFrameCount(steps) {
 }
 
 export const DPAD_DEFAULT = "latest";
+export const BGM1X_DEFAULT = true;
 
 export const AUTO_FIRE_RATES = Object.freeze([1, 2, 3, 4, 6, 8, 12, 20, 30]);
 export const AUTO_FIRE_ROLES = Object.freeze(["a", "b", "c", "d", "l", "r"]);
@@ -368,6 +371,9 @@ export class Player {
     this.fastHeld = false;
     this.fastScale = 4;
     this.fastMute = false;
+    this.bgm1x = BGM1X_DEFAULT;
+    this.bgmSent = 0;
+    this.bgmQ = { buf: new Float32Array(BGM_QUEUE * 2), n: 0 };
     this.dpadMode = DPAD_DEFAULT;
     this.held = 0;
     this.down = new Map();
@@ -684,6 +690,10 @@ export class Player {
   setFastMute(on) {
     this.fastMute = Boolean(on);
     this.pushScript();
+  }
+
+  setBgm1x(on) {
+    this.bgm1x = Boolean(on);
   }
 
   fireKeys(keys) {
@@ -1056,6 +1066,8 @@ export class Player {
     this.fireHeld = 0;
     this.padPrev = 0;
     this.padNow = 0;
+    this.bgmSent = 0;
+    this.bgmQ.n = 0;
     this.pace = { speed: 1, emu: 0, real: 0 };
     this.frameCost = 0;
     if (host.script) {
@@ -1188,6 +1200,54 @@ export class Player {
     pace.real = pace.real * 0.92 + dt;
   }
 
+  bgmPace(factor) {
+    const host = this.host;
+    const want = factor > 1 && this.bgm1x && this.audio && host?.canBgm ? factor : 0;
+    if (host?.canBgm) host.setBgmPace(want);
+    if (!want && this.bgmSent) this.spillBgm(true);
+    this.bgmSent = want;
+    return want > 0;
+  }
+
+  takeBgm(samples) {
+    if (!samples) return;
+    const q = this.bgmQ;
+    const pairs = samples.length >> 1;
+    const drop = Math.min(q.n, Math.max(0, q.n + pairs - BGM_QUEUE));
+    if (drop) {
+      q.buf.copyWithin(0, drop * 2, q.n * 2);
+      q.n -= drop;
+    }
+    const take = Math.min(pairs, BGM_QUEUE - q.n);
+    q.buf.set(samples.subarray(samples.length - take * 2), q.n * 2);
+    q.n += take;
+  }
+
+  mixBgm(out, o) {
+    const q = this.bgmQ;
+    const n = Math.min(o >> 1, q.n);
+    if (!n) return;
+    for (let i = 0; i < n * 2; i++) out[i] += q.buf[i];
+    q.buf.copyWithin(0, n * 2, q.n * 2);
+    q.n -= n;
+  }
+
+  spillBgm(all) {
+    const q = this.bgmQ;
+    if (!q.n) return;
+    if (!this.audio) {
+      q.n = 0;
+      return;
+    }
+    const frame = Math.ceil((this.audio.ac.sampleRate * FRAME_MS) / 1000);
+    const over = all ? q.n : q.n > frame * BGM_SPILL_FRAMES ? q.n - frame : 0;
+    if (!over) return;
+    const out = q.buf.slice(0, over * 2);
+    q.buf.copyWithin(0, over * 2, q.n * 2);
+    q.n -= over;
+    this.audio.node.port.postMessage(out, [out.buffer]);
+  }
+
   playAudio(samples, factor) {
     const port = this.audio.node.port;
     if (factor <= 1) {
@@ -1212,6 +1272,7 @@ export class Player {
         s.n = 0;
       }
     }
+    if (this.bgmQ.n) this.mixBgm(out, o);
     if (o) port.postMessage(out.subarray(0, o), [out.buffer]);
   }
 
@@ -1278,6 +1339,7 @@ export class Player {
     this.rsPadTick();
     const fast = speed > 1;
     const squeeze = fast ? this.fillAdjust(this.audioFactor(speed), now) : this.audioFactor(speed);
+    const bgm = this.bgmPace(fast && !this.fastMute ? squeeze : 0);
     const budget = fast ? Math.min(FAST_BUDGET_MAX_MS, Math.max(FAST_BUDGET_MIN_MS, this.vsync * FAST_BUDGET_PART)) : 0;
     const tickStart = fast ? performance.now() : 0;
     let ran = 0;
@@ -1320,7 +1382,9 @@ export class Player {
       this.net.afterFrame();
       ran++;
       const samples = this.host.audio();
+      if (bgm) this.takeBgm(this.host.bgmAudio());
       if (samples && this.audio && !(fast && this.fastMute)) this.playAudio(samples, squeeze);
+      if (bgm) this.spillBgm(false);
       if (this.host.takeSaveDirty()) this.queueSave();
       if (m) this.noteFrame(m, performance.now() - begin);
       if (fast) {

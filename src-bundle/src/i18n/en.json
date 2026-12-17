@@ -307,6 +307,8 @@
   "cfg.volume.note": "Game sound volume (0~100%)",
   "cfg.fastMute": "Mute while fast forwarding",
   "cfg.fastMute.note": "When enabled, no sound plays while fast forwarding.",
+  "cfg.bgm1x": "Keep BGM at 1× while fast forwarding",
+  "cfg.bgm1x.note": "When enabled, background music plays at its normal speed while fast forwarding (sound effects play fast). Only in games that support it.",
   "cfg.fastScale": "Fast-forward speed",
   "cfg.fastScale.note": "Speed used when fast forward is toggled with Tab or while Space is held",
   "cfg.fastScale.2": "2×",

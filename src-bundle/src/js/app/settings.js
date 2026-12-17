@@ -1,6 +1,6 @@
 import * as theme from "../shell/theme.js";
 import { CHANGED as LANG_CHANGED, LANGS, lang, t } from "../shell/i18n.js";
-import { AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, codeOf, DPAD_DEFAULT, FRAME_MS, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroFrameCount } from "./player.js";
+import { AUTO_FIRE_LEVEL, AUTO_FIRE_RATES, BGM1X_DEFAULT, codeOf, DPAD_DEFAULT, FRAME_MS, MACRO_FRAMES_MAX, MACRO_GAP, MACRO_HOLD, MACRO_KEYS, MACRO_NAME_MAX, MACRO_STEPS_MAX, macroFrameCount } from "./player.js";
 import { modBound } from "./hotkeys.js";
 import { SHOT_DEFAULT } from "./game-shot.js";
 
@@ -65,6 +65,7 @@ const FIELDS = [
       { key: "muted", default: false },
       { key: "volume", type: "number", min: 0, max: 100, default: 80 },
       { key: "fastMute", default: false },
+      { key: "bgm1x", default: BGM1X_DEFAULT },
     ],
   },
   {

@@ -60,8 +60,11 @@ export function inspectModule(module) {
     canPointer: exports.has("Web_Pointer"),
     canNet: NET_EXPORTS.every((name) => exports.has(name)),
     canGpu: GPU_EXPORTS.every((name) => exports.has(name)),
+    canBgm: BGM_EXPORTS.every((name) => exports.has(name)),
   };
 }
+
+const BGM_EXPORTS = ["Web_BgmPace", "Web_GetBgmBuffer", "Web_GetBgmCount"];
 
 const NET_EXPORTS = ["Web_NetWanted", "Web_NetEvent", "Web_NetOut", "Web_NetOutLen", "Web_NetOutClear", "Web_NetInBuffer", "Web_NetIn"];
 
@@ -353,6 +356,22 @@ class WebHost {
     const count = this.ex.Web_GetAudioCount();
     if (!count) return null;
     const at = this.ex.Web_GetAudioBuffer() >>> 0;
+    return new Float32Array(this.ex.memory.buffer, at, count * 2).slice();
+  }
+
+  get canBgm() {
+    return BGM_EXPORTS.every((name) => typeof this.ex?.[name] === "function");
+  }
+
+  setBgmPace(factor) {
+    if (this.canBgm) this.ex.Web_BgmPace(factor > 1 ? Math.round(factor * 256) : 0);
+  }
+
+  bgmAudio() {
+    if (!this.canBgm) return null;
+    const count = this.ex.Web_GetBgmCount();
+    if (!count) return null;
+    const at = this.ex.Web_GetBgmBuffer() >>> 0;
     return new Float32Array(this.ex.memory.buffer, at, count * 2).slice();
   }
 

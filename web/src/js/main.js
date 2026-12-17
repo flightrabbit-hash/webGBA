@@ -1183,6 +1183,7 @@ function applyPlayerPrefs() {
   player.gameSpeed = SPEEDS.includes(p.gameSpeed) ? p.gameSpeed : 1;
   player.fast = player.gameSpeed !== 1;
   player.setFastMute(Boolean(p.fastMute));
+  player.setBgm1x(p.bgm1x !== false);
   player.setAutoFire({ on: p.autoFire === true, level: p.autoFireLevel ?? AUTO_FIRE_LEVEL });
   player.rumbleOn = p.padRumble !== false;
 }
@@ -6128,6 +6129,10 @@ function renderSettings() {
       }),
       switchField(t("cfg.fastMute"), t("cfg.fastMute.note"), p.fastMute, (on) => {
         savePrefs({ fastMute: on });
+        applyPlayerPrefs();
+      }),
+      switchField(t("cfg.bgm1x"), t("cfg.bgm1x.note"), p.bgm1x !== false, (on) => {
+        savePrefs({ bgm1x: on });
         applyPlayerPrefs();
       }),
     ),

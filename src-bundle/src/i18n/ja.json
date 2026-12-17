@@ -307,6 +307,8 @@
   "cfg.volume.note": "ゲームの音の大きさです (0~100%)",
   "cfg.fastMute": "早送り中は音を消す",
   "cfg.fastMute.note": "有効にすると早送りの間は音を出しません。",
+  "cfg.bgm1x": "早送り中もBGMは等速",
+  "cfg.bgm1x.note": "有効にすると早送り中も BGM を元の速さで再生します（効果音は速くなります）。対応しているゲームのみ。",
   "cfg.fastScale": "早送りの倍率",
   "cfg.fastScale.note": "Tab でオンにしたときや Space を押している間はこの倍率で動かします",
   "cfg.fastScale.2": "2倍",

@@ -307,6 +307,8 @@
   "cfg.volume.note": "게임 소리 크기입니다(0~100%)",
   "cfg.fastMute": "빨리 감기 중 소리 끄기",
   "cfg.fastMute.note": "활성화 시 빨리 감기 중 소리를 출력하지 않습니다.",
+  "cfg.bgm1x": "빨리 감기 중 BGM 1배속",
+  "cfg.bgm1x.note": "활성화 시 빨리 감기 중에도 배경 음악은 원래 빠르기로 출력합니다(효과음은 빠르게). 지원하는 게임만 적용됩니다.",
   "cfg.fastScale": "빨리 감기 배수",
   "cfg.fastScale.note": "Tab으로 켠 상태, Space를 누르는 동안 해당 배수로 실행합니다",
   "cfg.fastScale.2": "2배",

@@ -14,7 +14,7 @@ import { groupEntry, indexMemory, UpdateError } from "../core/wgba-update.js";
 import { createAppUpdater } from "../app/update-app.js";
 import { ADMIN_APP_API, adminClient, readRecord } from "../core/admin.js";
 import { createAdminFlow } from "../app/admin-ui.js";
-import { AUTO_FIRE_LEVEL, autoFireLevel, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_DEFAULT, DPAD_MODES, dpadFor, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, isWmbaInput, layoutKeys, macroBook, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts, WMBA_KEYS_VERSION, wmbaKeysReset } from "../app/player.js";
+import { AUTO_FIRE_LEVEL, autoFireLevel, BGM1X_DEFAULT, buttonLabel, codeOf, DEFAULT_KEYS, DPAD_DEFAULT, DPAD_MODES, dpadFor, gamepadLog, gamepadNote, GB_LAYOUT, GBA_LAYOUT, gameDpadPatch, isWmbaInput, layoutKeys, macroBook, macroOf, normalizeMacro, PAD_CODE_RE, Player, slotNames, slotTexts, WMBA_KEYS_VERSION, wmbaKeysReset } from "../app/player.js";
 import { GB_SCREEN, kindKey, romType, systemKind } from "../core/rom-kind.js";
 import { androidOf, GAME_GROUPS, resolveInput, sha256Hex } from "../core/wgba-format.js";
 import { defaultNick, NetWindow, noticeLevel, noticeText, purposeName } from "../app/net-window.js";
@@ -1951,6 +1951,7 @@ async function settingsSnapshot() {
     muted: player.muted,
     volume: Math.round(player.volume * 100),
     fastMute: player.fastMute,
+    bgm1x: player.bgm1x,
     fastScale: player.fastScale,
     dpadMode: player.dpadMode,
     autoFire: player.autoFire.on,
@@ -2000,6 +2001,7 @@ async function applySettings(next) {
     muted: Boolean(next.muted),
     volume: next.volume,
     fastMute: Boolean(next.fastMute),
+    bgm1x: Boolean(next.bgm1x),
     fastScale: next.fastScale,
     dpadMode: DPAD_MODES.includes(next.dpadMode) ? next.dpadMode : DPAD_DEFAULT,
     autoFire: next.autoFire === true,
@@ -2059,6 +2061,7 @@ async function applySettings(next) {
   player.setMuted(Boolean(next.muted));
   player.fastScale = next.fastScale;
   player.fastMute = patch.fastMute;
+  player.setBgm1x(patch.bgm1x);
   player.setDpadMode(dpadFor(state.input, state.prefs));
   player.setAutoFire({ on: patch.autoFire, level: patch.autoFireLevel });
   player.rumbleOn = patch.padRumble;
@@ -3355,6 +3358,7 @@ async function boot() {
   player.setMuted(Boolean(state.prefs.muted));
   player.fastScale = state.prefs.fastScale ?? 4;
   player.fastMute = Boolean(state.prefs.fastMute);
+  player.setBgm1x(typeof state.prefs.bgm1x === "boolean" ? state.prefs.bgm1x : BGM1X_DEFAULT);
   player.setDpadMode(state.prefs.dpadMode);
   player.setAutoFire({ on: state.prefs.autoFire === true, level: state.prefs.autoFireLevel ?? AUTO_FIRE_LEVEL });
   player.rumbleOn = state.prefs.padRumble !== false;
