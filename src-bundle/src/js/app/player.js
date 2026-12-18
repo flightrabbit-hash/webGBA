@@ -8,6 +8,8 @@ import { lang, t } from "../shell/i18n.js";
 
 export const FRAME_MS = (280896 / 16777216) * 1000;
 const MAX_FRAMES_PER_TICK = 8;
+const CATCH_UP_MS = 250;
+const CATCH_UP_FRAMES = 15;
 const FAST_BUDGET_PART = 0.8;
 const FAST_BUDGET_MIN_MS = 4;
 const FAST_BUDGET_MAX_MS = 14;
@@ -291,32 +293,46 @@ class WebGbaOut extends AudioWorkletProcessor {
     this.buf = new Float32Array(sampleRate * 2);
     this.r = 0; this.w = 0; this.n = 0;
     this.low = Infinity; this.seen = 0;
+    this.base = 0.03; this.target = 0.03; this.calm = 0; this.dry = 0;
+    this.prime = true; this.empty = false; this.g = 0; this.ll = 0; this.lr = 0; this.xr = 0; this.xn = 0;
     this.port.onmessage = (e) => {
-      if (e.data === "clear") { this.r = 0; this.w = 0; this.n = 0; return; }
-      if (e.data === "fill") { this.port.postMessage({ fill: this.n / 2 / sampleRate }); return; }
+      if (e.data === "clear") { this.r = 0; this.w = 0; this.n = 0; this.xn = 0; this.prime = true; return; }
+      if (e.data === "fill") { this.port.postMessage({ fill: this.n / 2 / sampleRate, target: this.target, dry: this.dry }); return; }
       if (typeof e.data?.trim === "number") { this.cut(Math.floor(sampleRate * e.data.trim) * 2); return; }
       const s = e.data; const cap = this.buf.length;
       for (let i = 0; i < s.length; i++) { this.buf[this.w] = s[i]; this.w = (this.w + 1) % cap; }
       this.n += s.length;
-      this.cut(Math.floor(sampleRate * 0.25) * 2);
+      this.cut(Math.floor(sampleRate * 0.35) * 2);
     };
   }
   cut(keep) {
     if (this.n <= keep) return;
+    if (!this.xn) { this.xr = this.r; this.xn = 64; }
     this.r = (this.r + this.n - keep) % this.buf.length;
     this.n = keep;
   }
   process(_, outputs) {
     const [l, r] = outputs[0]; const cap = this.buf.length;
+    if (this.prime && this.n >= Math.floor(sampleRate * this.base) * 2) this.prime = false;
     for (let i = 0; i < l.length; i++) {
-      if (this.n >= 2) { l[i] = this.buf[this.r]; r[i] = this.buf[this.r + 1]; this.r = (this.r + 2) % cap; this.n -= 2; }
-      else { l[i] = 0; r[i] = 0; }
+      if (!this.prime && this.n >= 2) {
+        let a = this.buf[this.r], b = this.buf[this.r + 1];
+        this.r = (this.r + 2) % cap; this.n -= 2;
+        if (this.xn) { const k = this.xn / 64; a += (this.buf[this.xr] - a) * k; b += (this.buf[this.xr + 1] - b) * k; this.xr = (this.xr + 2) % cap; this.xn--; }
+        if (this.g < 1) { this.g = Math.min(1, this.g + 1 / 64); a *= this.g; b *= this.g; }
+        l[i] = this.ll = a; r[i] = this.lr = b;
+        this.empty = false;
+      } else {
+        if (!this.prime && !this.empty) { this.empty = true; this.dry++; this.target = Math.min(0.15, this.target + 0.03); this.calm = 0; }
+        this.g = 0; this.ll *= 0.94; this.lr *= 0.94; l[i] = this.ll; r[i] = this.lr;
+      }
     }
     if (this.n < this.low) this.low = this.n;
     this.seen += l.length;
     if (this.seen >= sampleRate) {
-      const keep = Math.floor(sampleRate * 0.03) * 2;
-      if (this.low > keep * 2) this.cut(this.n - (this.low - keep));
+      if (this.target > this.base && ++this.calm >= 20) { this.target = Math.max(this.base, this.target - 0.01); this.calm = 0; }
+      const keep = Math.floor(sampleRate * this.target) * 2;
+      if (!this.prime && this.low > keep + Math.floor(sampleRate * 0.03) * 2) this.cut(this.n - (this.low - keep));
       this.low = Infinity; this.seen = 0;
     }
     return true;
@@ -429,6 +445,7 @@ export class Player {
     this.acc = 0;
     this.vsync = 1000 / 60;
     this.frameCost = 0;
+    this.skipCost = 0;
     this.frames = 0;
     this.statAt = 0;
     this.raf = 0;
@@ -1079,6 +1096,7 @@ export class Player {
     this.bgmQ.n = 0;
     this.pace = { speed: 1, emu: 0, real: 0 };
     this.frameCost = 0;
+    this.skipCost = 0;
     if (host.script) {
       this.pushAutoFire();
       // ② 자체 JS: 게임이 틀 안에서 스스로 그리고 소리를 낸다. 여기서는 입력·세이브·일시정지·소리 크기만.
@@ -1388,7 +1406,7 @@ export class Player {
     if (!this.clockOn) this.raf = requestAnimationFrame(this.tick);
     const gap = now - this.last;
     this.watchAudio(now, gap);
-    const dt = Math.min(gap, 100);
+    const dt = Math.min(gap, this.runSpeed > 1 ? 100 : CATCH_UP_MS);
     this.last = now;
     const m = this.meter;
     this.menuPadTick();
@@ -1424,16 +1442,19 @@ export class Player {
     this.notePad(padBits);
     this.rsPadTick();
     const fast = speed > 1;
+    const most = fast ? MAX_FRAMES_PER_TICK : CATCH_UP_FRAMES;
     const squeeze = fast ? this.fillAdjust(this.audioFactor(speed), now) : this.audioFactor(speed);
     const bgm = this.bgmPace(fast && !this.fastMute ? squeeze : 1) && !(fast && this.fastMute);
     const budget = fast ? Math.min(FAST_BUDGET_MAX_MS, Math.max(FAST_BUDGET_MIN_MS, this.vsync * FAST_BUDGET_PART)) : 0;
     const tickStart = fast ? performance.now() : 0;
+    const limit = (n) => (n === 1 ? Math.max(budget, this.vsync * FAST_SECOND_PART) : budget);
     let ran = 0;
-    while (this.acc >= FRAME_MS && ran < MAX_FRAMES_PER_TICK) {
+    let owe = false;
+    while (this.acc >= FRAME_MS && ran < most) {
       let frameStart = 0;
       if (fast) {
         frameStart = performance.now();
-        if (ran && frameStart - tickStart + this.frameCost > (ran === 1 ? Math.max(budget, this.vsync * FAST_SECOND_PART) : budget)) {
+        if (ran && !owe && frameStart - tickStart + this.frameCost > limit(ran)) {
           this.acc = Math.min(this.acc, FRAME_MS);
           break;
         }
@@ -1448,7 +1469,8 @@ export class Player {
       this.sent = input;
       this.net.beforeFrame();
       const begin = m ? performance.now() : 0;
-      const skip = !fast && !this.gpu && this.acc >= FRAME_MS && ran + 1 < MAX_FRAMES_PER_TICK;
+      const more = !this.gpu && this.acc >= FRAME_MS && ran + 1 < most;
+      const skip = more && (!fast || frameStart - tickStart + (this.skipCost || this.frameCost) + this.frameCost <= limit(ran + 1));
       let ok = false;
       let trap = null;
       try {
@@ -1475,11 +1497,13 @@ export class Player {
       if (m) this.noteFrame(m, performance.now() - begin);
       if (fast) {
         const cost = performance.now() - frameStart;
-        this.frameCost = this.frameCost ? this.frameCost + (cost - this.frameCost) * 0.25 : cost;
+        if (skip) this.skipCost = this.skipCost ? this.skipCost + (cost - this.skipCost) * 0.25 : cost;
+        else this.frameCost = this.frameCost ? this.frameCost + (cost - this.frameCost) * 0.25 : cost;
       }
+      owe = fast && skip;
     }
     this.notePace(ran, dt);
-    if (this.acc > FRAME_MS * MAX_FRAMES_PER_TICK) this.acc = 0;
+    if (this.acc > FRAME_MS * most) this.acc = 0;
     if (ran) {
       this.paint();
       this.frames += ran;

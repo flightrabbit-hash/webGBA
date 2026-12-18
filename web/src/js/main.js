@@ -6966,8 +6966,10 @@ function wire() {
     const node = record.target.nodeType === 1 ? record.target : record.target.parentElement;
     return Boolean(node?.closest(".lib__card, .lib__fly")) || (record.type === "attributes" && node?.classList.contains("spine"));
   };
+  const fxLayer = (node) => node.nodeType === 1 && node.classList.contains("fxo");
+  const fxOwn = (record) => (record.type === "attributes" ? fxLayer(record.target) : record.type === "childList" && record.addedNodes.length + record.removedNodes.length > 0 && [...record.addedNodes, ...record.removedNodes].every(fxLayer));
   new MutationObserver((records) => {
-    if (inkFrame || records.every((record) => libraryOwn(record) || el.choice.contains(record.target) || boardRoot.contains(record.target))) return;
+    if (inkFrame || records.every((record) => fxOwn(record) || libraryOwn(record) || el.choice.contains(record.target) || boardRoot.contains(record.target))) return;
     inkFrame = requestAnimationFrame(() => {
       inkFrame = 0;
       centerInk(document);
