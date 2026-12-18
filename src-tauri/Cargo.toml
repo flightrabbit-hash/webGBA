@@ -1,6 +1,6 @@
 [package]
 name = "webgba"
-version = "0.15.3"
+version = "0.15.4"
 description = "webGBA — GBA 실행기"
 authors = ["flightrabbit"]
 license = "MIT"
